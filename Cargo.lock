@@ -6788,8 +6788,6 @@ dependencies = [
 [[package]]
 name = "waft-embedder-android"
 version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8c42ed090f69663fea9d6504e4e212de56631b2caeea2ba266184c1980f48c4"
 dependencies = [
  "ash",
  "jni 0.22.4",

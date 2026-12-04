@@ -36,6 +36,12 @@ jobs:
           test -f "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
           unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/liblitert-lm.so
+          unzip -p "$apk" lib/arm64-v8a/libcyberfly_app_lib.so > "$RUNNER_TEMP/app.so"
+          readelf -d "$RUNNER_TEMP/app.so" > "$RUNNER_TEMP/app-dependencies"
+          if grep -Fq libcamera2ndk.so "$RUNNER_TEMP/app-dependencies"; then
+            echo "::error::The inference app requires the Android camera library at startup"
+            exit 1
+          fi
           cp "$apk" "$RUNNER_TEMP/cyberfly-waft-arm64-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
