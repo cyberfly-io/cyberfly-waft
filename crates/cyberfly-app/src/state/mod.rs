@@ -55,6 +55,7 @@ pub struct CyberflyAppState {
     pub metrics: NodeMetricsSnapshot,
     pub node_action_busy: bool,
     pub startup_progress: String,
+    pub show_inference: bool,
     pub inference_busy: bool,
     pub inference_result: String,
 
@@ -143,6 +144,7 @@ impl CyberflyAppState {
             pending_tx_label: None,
             pending_tx_status: None,
             last_error: None,
+            show_inference: false,
             inference_busy: false,
             inference_result: String::new(),
             last_notice: None,
@@ -957,7 +959,7 @@ pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text:
     if app.read(&state).inference_busy { return; }
     app.update(&state, |s, cx| {
         s.inference_busy = true;
-        s.inference_result.clear();
+        s.inference_result = "Running inference…".into();
         cx.notify();
     });
     let _ = app.spawn(async move |cx| {
@@ -965,6 +967,33 @@ pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text:
         cx.update(|app| app.update(&state, |s, cx| {
             s.inference_busy = false;
             s.inference_result = result.unwrap_or_else(|e| format!("Inference failed: {e:#}"));
+            cx.notify();
+        }));
+    });
+}
+
+#[cfg(target_os = "android")]
+pub fn download_model(app: &mut App, state: Entity<CyberflyAppState>, embed: bool) {
+    if app.read(&state).inference_busy { return; }
+    app.update(&state, |s, cx| {
+        s.inference_busy = true;
+        s.inference_result = "Starting download…".into();
+        cx.notify();
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let progress_state = state.clone();
+    let _ = app.spawn(async move |cx| {
+        while let Some(message) = rx.recv().await {
+            cx.update(|app| app.update(&progress_state, |s, cx| {
+                if s.inference_busy { s.inference_result = message; cx.notify(); }
+            }));
+        }
+    });
+    let _ = app.spawn(async move |cx| {
+        let result = crate::platform::download_model(embed, tx).await;
+        cx.update(|app| app.update(&state, |s, cx| {
+            s.inference_busy = false;
+            s.inference_result = result.unwrap_or_else(|e| format!("Download failed: {e:#}"));
             cx.notify();
         }));
     });

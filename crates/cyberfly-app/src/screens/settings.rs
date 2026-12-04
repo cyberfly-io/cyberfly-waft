@@ -26,6 +26,7 @@ use crate::theme::{
 
 #[derive(Debug, Clone)]
 pub struct SettingsScreen {
+    pub inference_only: bool,
     pub state: Entity<CyberflyAppState>,
 }
 
@@ -86,6 +87,40 @@ impl State for SettingsScreenState {
     fn build(self: Handle<Self>, app: &mut App, context: BuildContext) -> WidgetRef {
         let entity = self.widget(app).state.clone();
         let snap = app.read(&entity).clone();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        if self.widget(app).inference_only {
+            let prompt = app.get(self).prompt_ctrl.clone().expect("prompt");
+            let button = |label: &str, embed: bool| {
+                let e = entity.clone();
+                let ctrl = prompt.clone();
+                let listener = if snap.inference_busy { None } else {
+                    Some(Listener::new(move |app: &mut App| {
+                        let text = ctrl.text_value(app).to_owned();
+                        crate::state::run_local_inference(app, e.clone(), text, embed);
+                    }))
+                };
+                OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
+            };
+            let mut controls = Vec::new();
+            #[cfg(target_os = "android")]
+            for (embed, label) in [(true, "Download embedding model (165 MB)"), (false, "Download chat model (2.59 GB)")] {
+                let e = entity.clone();
+                controls.push(OutlinedButton::new(if snap.inference_busy { None } else {
+                    Some(Listener::new(move |app: &mut App| crate::state::download_model(app, e.clone(), embed)))
+                }, Some(Text::new(label))).into_widget());
+            }
+            controls.extend([
+                TextField::new().controller(prompt.erase()).decoration(Some(InputDecoration::new().label_text("Input text"))).into_widget(),
+                Wrap::new().children([button("Generate text", false), button("Embed text", true)]).into_widget(),
+                Text::new(snap.inference_result.clone()).into_widget(),
+            ]);
+            let e = entity.clone();
+            controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
+                app.update(&e, |s, cx| { s.show_inference = false; cx.notify(); });
+            })), Some(Text::new("Back"))).into_widget());
+            return page_scroll(section_card_icon(Icons::memory(), ACCENT_CYAN, "Local inference", None,
+                Column::new().spacing(10.0).children(controls).into_widget()));
+        }
         let url_ctrl = app.get(self).remote_url_ctrl.clone().expect("url");
         let peers_ctrl = app.get(self).peers_ctrl.clone().expect("peers");
         let region_ctrl = app.get(self).region_ctrl.clone().expect("region");
@@ -484,27 +519,6 @@ impl State for SettingsScreenState {
         .into_widget();
 
         let mut sections = vec![backend_section, appearance_section, edge_ai_section];
-        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-        {
-            let prompt = app.get(self).prompt_ctrl.clone().expect("prompt");
-            let button = |label: &str, embed: bool| {
-                let e = entity.clone();
-                let ctrl = prompt.clone();
-                let listener = if snap.inference_busy { None } else {
-                    Some(Listener::new(move |app: &mut App| {
-                        let text = ctrl.text_value(app).to_owned();
-                        crate::state::run_local_inference(app, e.clone(), text, embed);
-                    }))
-                };
-                OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
-            };
-            sections.push(section_card_icon(Icons::memory(), ACCENT_CYAN, "Local inference", None,
-                Column::new().spacing(10.0).children([
-                    TextField::new().controller(prompt.erase()).decoration(Some(InputDecoration::new().label_text("Input text"))).into_widget(),
-                    Wrap::new().children([button("Generate text", false), button("Embed text", true)]).into_widget(),
-                    Text::new(if snap.inference_busy { "Running inference…".to_owned() } else { snap.inference_result.clone() }).into_widget(),
-                ]).into_widget()));
-        }
         sections.extend([security_section, muted_note]);
         page_scroll(
             Column::new()

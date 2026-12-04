@@ -69,3 +69,4 @@ info_plist = "ios/Info.plist"
 
 [target.'cfg(target_os = "android")'.dependencies]
 cyberfly-node = { path = "../cyberfly-node", features = ["litert-lm"] }
+sha2.workspace = true
