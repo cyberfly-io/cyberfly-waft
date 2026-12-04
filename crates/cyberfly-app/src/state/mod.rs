@@ -55,6 +55,8 @@ pub struct CyberflyAppState {
     pub metrics: NodeMetricsSnapshot,
     pub node_action_busy: bool,
     pub startup_progress: String,
+    pub inference_busy: bool,
+    pub inference_result: String,
 
     pub entries: Vec<DbEntry>,
     pub blobs: Vec<BlobRecord>,
@@ -141,6 +143,8 @@ impl CyberflyAppState {
             pending_tx_label: None,
             pending_tx_status: None,
             last_error: None,
+            inference_busy: false,
+            inference_result: String::new(),
             last_notice: None,
         }
     }
@@ -945,5 +949,23 @@ pub fn clear_logs_action(app: &mut App, state: &Entity<CyberflyAppState>) {
     app.update(state, |s, cx| {
         s.logs.clear();
         cx.notify();
+    });
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text: String, embed: bool) {
+    if app.read(&state).inference_busy { return; }
+    app.update(&state, |s, cx| {
+        s.inference_busy = true;
+        s.inference_result.clear();
+        cx.notify();
+    });
+    let _ = app.spawn(async move |cx| {
+        let result = crate::platform::local_inference(text, embed).await;
+        cx.update(|app| app.update(&state, |s, cx| {
+            s.inference_busy = false;
+            s.inference_result = result.unwrap_or_else(|e| format!("Inference failed: {e:#}"));
+            cx.notify();
+        }));
     });
 }

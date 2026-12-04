@@ -35,6 +35,7 @@ impl StatefulWidget for SettingsScreen {
     fn create_state(&self) -> Self::State {
         SettingsScreenState {
             state: StateData::new(),
+            prompt_ctrl: None,
             remote_url_ctrl: None,
             peers_ctrl: None,
             region_ctrl: None,
@@ -44,6 +45,7 @@ impl StatefulWidget for SettingsScreen {
 
 pub struct SettingsScreenState {
     state: StateData<SettingsScreen>,
+    prompt_ctrl: Option<Ref<TextEditingController>>,
     remote_url_ctrl: Option<Ref<TextEditingController>>,
     peers_ctrl: Option<Ref<TextEditingController>>,
     region_ctrl: Option<Ref<TextEditingController>>,
@@ -58,7 +60,9 @@ impl State for SettingsScreenState {
         let url_c = TextEditingController::new(app).text(app, &s.remote_node_url);
         let peers_c = TextEditingController::new(app).text(app, s.bootstrap_peers.join("\n"));
         let reg_c = TextEditingController::new(app).text(app, s.region.as_deref().unwrap_or(""));
+        let prompt = TextEditingController::new(app);
         let st = app.get_mut(self);
+        st.prompt_ctrl = Some(prompt);
         st.remote_url_ctrl = Some(url_c);
         st.peers_ctrl = Some(peers_c);
         st.region_ctrl = Some(reg_c);
@@ -68,6 +72,7 @@ impl State for SettingsScreenState {
         let ctrls = {
             let st = app.get_mut(self);
             [
+                st.prompt_ctrl.take(),
                 st.remote_url_ctrl.take(),
                 st.peers_ctrl.take(),
                 st.region_ctrl.take(),
@@ -390,6 +395,83 @@ impl State for SettingsScreenState {
                 .into_widget(),
         );
 
+        let ai_profile_hint = if cfg!(any(target_os = "android", target_os = "ios")) {
+            "Opt in to LiteRT-LM mobile execution (gemma-4-E2B-it-litert-lm)"
+        } else {
+            "Opt in to desktop AI execution (gemma-4-e4b-it-qat + embeddinggemma-2)"
+        };
+        let edge_ai_section = section_card_icon(
+            Icons::memory(),
+            ACCENT_CYAN,
+            "AI Worker (Opt-In)",
+            Some("Preferences for network resource sharing. Local inference below runs on request."),
+            Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .spacing(12.0)
+                .children([
+                    ListTile::new()
+                        .title(Text::new("Enable Local AI Worker (Experimental)"))
+                        .subtitle(Text::new(ai_profile_hint))
+                        .trailing(
+                            Switch::new(
+                                snap.settings.edge_ai_opt_in,
+                                Some(Rc::new({
+                                    let e = entity.clone();
+                                    move |app, val| {
+                                        app.update(&e, |s, cx| {
+                                            s.settings.edge_ai_opt_in = val;
+                                            s.persist_settings();
+                                            cx.notify();
+                                        });
+                                    }
+                                })),
+                            ),
+                        )
+                        .into_widget(),
+                    Divider::new().into_widget(),
+                    ListTile::new()
+                        .title(Text::new("Require Charger"))
+                        .subtitle(Text::new("Pause edge AI tasks whenever running on battery"))
+                        .trailing(
+                            Switch::new(
+                                snap.settings.edge_ai_require_charging,
+                                Some(Rc::new({
+                                    let e = entity.clone();
+                                    move |app, val| {
+                                        app.update(&e, |s, cx| {
+                                            s.settings.edge_ai_require_charging = val;
+                                            s.persist_settings();
+                                            cx.notify();
+                                        });
+                                    }
+                                })),
+                            ),
+                        )
+                        .into_widget(),
+                    Divider::new().into_widget(),
+                    ListTile::new()
+                        .title(Text::new("Wi-Fi Only Model Downloads"))
+                        .subtitle(Text::new("Prevent model weight downloads over metered cellular links"))
+                        .trailing(
+                            Switch::new(
+                                snap.settings.edge_ai_wifi_only,
+                                Some(Rc::new({
+                                    let e = entity.clone();
+                                    move |app, val| {
+                                        app.update(&e, |s, cx| {
+                                            s.settings.edge_ai_wifi_only = val;
+                                            s.persist_settings();
+                                            cx.notify();
+                                        });
+                                    }
+                                })),
+                            ),
+                        )
+                        .into_widget(),
+                ])
+                .into_widget(),
+        );
+
         let muted_note = Text::new(format!(
             "Manual pinned Iroh peers: {}",
             if snap.settings.manual_peers.is_empty() {
@@ -401,11 +483,34 @@ impl State for SettingsScreenState {
         .style(TextStyle::new().font_size(12.0).color(TEXT_MUTED))
         .into_widget();
 
+        let mut sections = vec![backend_section, appearance_section, edge_ai_section];
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        {
+            let prompt = app.get(self).prompt_ctrl.clone().expect("prompt");
+            let button = |label: &str, embed: bool| {
+                let e = entity.clone();
+                let ctrl = prompt.clone();
+                let listener = if snap.inference_busy { None } else {
+                    Some(Listener::new(move |app: &mut App| {
+                        let text = ctrl.text_value(app).to_owned();
+                        crate::state::run_local_inference(app, e.clone(), text, embed);
+                    }))
+                };
+                OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
+            };
+            sections.push(section_card_icon(Icons::memory(), ACCENT_CYAN, "Local inference", None,
+                Column::new().spacing(10.0).children([
+                    TextField::new().controller(prompt.erase()).decoration(Some(InputDecoration::new().label_text("Input text"))).into_widget(),
+                    Wrap::new().children([button("Generate text", false), button("Embed text", true)]).into_widget(),
+                    Text::new(if snap.inference_busy { "Running inference…".to_owned() } else { snap.inference_result.clone() }).into_widget(),
+                ]).into_widget()));
+        }
+        sections.extend([security_section, muted_note]);
         page_scroll(
             Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .spacing(14.0)
-                .children([backend_section, appearance_section, security_section, muted_note])
+                .children(sections)
                 .into_widget(),
         )
     }

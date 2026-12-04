@@ -1,0 +1,28 @@
+{
+  "gemma-4-e4b-it-qat": {
+    "repo": "unsloth/gemma-4-E4B-it-qat-GGUF",
+    "revision": "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
+    "file": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    "sha256": "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
+    "port": 18741
+  },
+  "embeddinggemma-2": {
+    "repo": "unsloth/embeddinggemma-2-GGUF",
+    "revision": "031f0d4b35536f69ab3509d4893c923264fcf253",
+    "file": "embeddinggemma-2-Q8_0.gguf",
+    "sha256": "6f1bd4ac6c5df7444f9cca7ca36cafe6cfa34cd6f49fefb1e0b4be8143aed8bc",
+    "port": 18742
+  },
+  "gemma-4-E2B-it-litert-lm": {
+    "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+    "revision": "2e12bfd869b2962984f97a1f2a26807316d534cc",
+    "file": "gemma-4-E2B-it.litertlm",
+    "sha256": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c"
+  },
+  "embeddinggemma-2-text-270m": {
+    "repo": "litert-community/embeddinggemma-2-text-270m-litert-lm",
+    "revision": "9be6e8b90982095dc05c2bd162e4b954ee4dbac7",
+    "file": "embeddinggemma-2-text-270m.litertlm",
+    "sha256": "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb"
+  }
+}
