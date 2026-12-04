@@ -55,7 +55,11 @@ pub struct CyberflyAppState {
     pub metrics: NodeMetricsSnapshot,
     pub node_action_busy: bool,
     pub startup_progress: String,
+    pub show_inference: bool,
     pub inference_busy: bool,
+    pub model_preparing: [bool; 2],
+    pub model_ready: [bool; 2],
+    pub model_status: [String; 2],
     pub inference_result: String,
 
     pub entries: Vec<DbEntry>,
@@ -143,7 +147,11 @@ impl CyberflyAppState {
             pending_tx_label: None,
             pending_tx_status: None,
             last_error: None,
+            show_inference: false,
             inference_busy: false,
+            model_preparing: [false; 2],
+            model_ready: [false; 2],
+            model_status: Default::default(),
             inference_result: String::new(),
             last_notice: None,
         }
@@ -957,7 +965,7 @@ pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text:
     if app.read(&state).inference_busy { return; }
     app.update(&state, |s, cx| {
         s.inference_busy = true;
-        s.inference_result.clear();
+        s.inference_result = "Running inference…".into();
         cx.notify();
     });
     let _ = app.spawn(async move |cx| {
@@ -965,6 +973,35 @@ pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text:
         cx.update(|app| app.update(&state, |s, cx| {
             s.inference_busy = false;
             s.inference_result = result.unwrap_or_else(|e| format!("Inference failed: {e:#}"));
+            cx.notify();
+        }));
+    });
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub fn download_model(app: &mut App, state: Entity<CyberflyAppState>, embed: bool) {
+    let index = usize::from(embed);
+    if app.read(&state).model_preparing[index] { return; }
+    app.update(&state, |s, cx| {
+        s.model_preparing[index] = true;
+        s.model_status[index] = "Checking model…".into();
+        cx.notify();
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let progress_state = state.clone();
+    let _ = app.spawn(async move |cx| {
+        while let Some(message) = rx.recv().await {
+            cx.update(|app| app.update(&progress_state, |s, cx| {
+                if s.model_preparing[index] { s.model_status[index] = message; cx.notify(); }
+            }));
+        }
+    });
+    let _ = app.spawn(async move |cx| {
+        let result = crate::platform::download_model(embed, tx).await;
+        cx.update(|app| app.update(&state, |s, cx| {
+            s.model_preparing[index] = false;
+            s.model_ready[index] = result.is_ok();
+            s.model_status[index] = result.unwrap_or_else(|e| format!("Download failed: {e:#}"));
             cx.notify();
         }));
     });

@@ -15,7 +15,15 @@ fn main() {
         };
         println!("cargo:rerun-if-env-changed=LITERT_LM_SDK");
         println!("cargo:rerun-if-changed=src/inference/litert_bridge.cpp");
-        cc::Build::new()
+        let mut bridge = cc::Build::new();
+        if platform.starts_with("android_") {
+            // The bridge uses the C ABI and has no C++ runtime dependencies.
+            bridge
+                .flag("-fno-exceptions")
+                .flag("-fno-rtti")
+                .cpp_link_stdlib(None);
+        }
+        bridge
             .cpp(true)
             .std("c++17")
             .include(sdk.join("include"))

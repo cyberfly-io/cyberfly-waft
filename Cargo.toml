@@ -57,3 +57,7 @@ debug = false
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The inference app does not need Waft's Android camera capture backend.
+[patch.crates-io]
+waft-embedder-android = { path = "vendor/waft-embedder-android" }

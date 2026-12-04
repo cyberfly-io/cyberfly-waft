@@ -47,6 +47,10 @@ use crate::theme::{
 
 pub fn launch_app(app: &mut App) {
     let state = init_app_entity(app);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    for embed in [true, false] {
+        state::download_model(app, state.clone(), embed);
+    }
     let root = CyberflyRoot { state }.into_widget();
     let window = WindowConfig {
         title: "Cyberfly Node".to_owned(),
@@ -419,12 +423,23 @@ impl AppShell {
 impl StatelessWidget for AppShell {
     fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
         let snap = app.read(&self.state).clone();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        if snap.show_inference {
+            return Scaffold::new().body(SettingsScreen { state: self.state.clone(), inference_only: true }).into_widget();
+        }
+        let inference_button = || {
+            let e = self.state.clone();
+            waft_material::OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
+                app.update(&e, |s, cx| { s.show_inference = true; cx.notify(); });
+            })), Some(Text::new("Test local inference"))).into_widget()
+        };
         if snap.onboarding != OnboardingStep::Complete || snap.is_locked {
-            return Scaffold::new()
-                .body(OnboardingScreen {
+            let onboarding = OnboardingScreen {
                     state: self.state.clone(),
-                })
-                .into_widget();
+                }.into_widget();
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+            let onboarding = Column::new().children([Expanded::new(onboarding).into_widget(), inference_button()]).into_widget();
+            return Scaffold::new().body(onboarding).into_widget();
         }
 
         let size_class = WindowSizeClass::of(app, context);
@@ -468,6 +483,7 @@ impl StatelessWidget for AppShell {
             }
             .into_widget(),
             _ => SettingsScreen {
+                inference_only: false,
                 state: self.state.clone(),
             }
             .into_widget(),
@@ -479,6 +495,8 @@ impl StatelessWidget for AppShell {
         } else if let Some(ref notice) = snap.last_notice {
             banner_children.push(Self::status_banner(&self.state, notice, false));
         }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        banner_children.push(inference_button());
         banner_children.push(Expanded::new(page).into_widget());
         let main_pane = Column::new().children(banner_children).into_widget();
 

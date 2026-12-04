@@ -196,12 +196,13 @@ pub async fn local_inference(text: String, embed: bool) -> Result<String> {
         #[cfg(target_os = "android")]
         let result = tokio::task::spawn_blocking(move || {
             let profile = if embed { EdgeModelProfile::EmbeddingGemma2Text270m } else { EdgeModelProfile::Gemma4E2bItLitertLm };
-            let models = std::path::Path::new("/data/data/io.cyberfly.node/files/models");
+            let models = std::path::Path::new(ANDROID_MODELS);
             cyberfly_node::inference::litert::execute(models, profile, &text)
         }).await??;
         #[cfg(not(target_os = "android"))]
         let result = {
             let profile = if embed { EdgeModelProfile::EmbeddingGemma2 } else { EdgeModelProfile::Gemma4E4bItQat };
+            let _worker = models::desktop_worker(embed).await?;
             cyberfly_node::inference::desktop::execute(profile, &text).await?
         };
         Ok(match result {
@@ -521,3 +522,11 @@ impl LocalNodeSlot {
         }
     }
 }
+
+#[cfg(target_os = "android")]
+const ANDROID_MODELS: &str = "/data/data/io.cyberfly.node/files/models";
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod models;
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub use models::download_model;

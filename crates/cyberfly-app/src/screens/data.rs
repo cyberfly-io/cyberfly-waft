@@ -98,19 +98,14 @@ impl State for DataScreenState {
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .spacing(10.0)
                 .children([
-                    Row::new()
-                        .spacing(8.0)
-                        .children([
-                            TextField::new()
-                                .controller(db_ctrl.erase())
-                                .max_lines(Some(1))
-                                .decoration(Some(
-                                    InputDecoration::new()
-                                        .label_text("Database Name")
-                                        .border(OutlineInputBorder::new()),
-                                ))
-                                .into_widget(),
-                        ])
+                    TextField::new()
+                        .controller(db_ctrl.erase())
+                        .max_lines(Some(1))
+                        .decoration(Some(
+                            InputDecoration::new()
+                                .label_text("Database Name")
+                                .border(OutlineInputBorder::new()),
+                        ))
                         .into_widget(),
                     TextField::new()
                         .controller(key_ctrl.erase())
