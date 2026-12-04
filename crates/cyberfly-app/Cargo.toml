@@ -70,4 +70,8 @@ minimum_version = "15.0"
 info_plist = "ios/Info.plist"
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 cyberfly-node = { path = "../cyberfly-node", features = ["litert-lm"] }
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dependencies]
+tiny_http = "0.12"

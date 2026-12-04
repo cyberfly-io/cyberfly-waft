@@ -530,3 +530,17 @@ const ANDROID_MODELS: &str = "/data/data/io.cyberfly.node/files/models";
 mod models;
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub use models::download_model;
+
+#[cfg(target_os = "android")]
+#[path = "aicore.rs"]
+mod shared;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[path = "chrome.rs"]
+mod shared;
+
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+pub async fn shared_chat(prompt: Option<String>) -> Result<String> {
+    spawn_tokio(async move {
+        tokio::task::spawn_blocking(move || shared::request(prompt)).await?
+    }).await
+}

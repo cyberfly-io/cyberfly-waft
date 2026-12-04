@@ -1,0 +1,39 @@
+plugins { id 'com.android.application' version '8.7.3' }
+
+def generated = file('../target/waft/android/debug/apk')
+android {
+    namespace 'io.cyberfly.node'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.cyberfly.node'
+        minSdk 31
+        targetSdk 35
+        versionCode 100
+        versionName '0.1.0'
+    }
+    sourceSets.main {
+        java.srcDir new File(generated, 'java')
+        res.srcDir new File(generated, 'res')
+        manifest.srcFile layout.buildDirectory.file('waft/AndroidManifest.xml').get().asFile
+        jniLibs.srcDir layout.buildDirectory.dir('waft/libs').get().asFile
+    }
+}
+dependencies { implementation 'com.google.mlkit:genai-prompt:1.0.0-beta5' }
+
+def prepareHost = tasks.register('prepareWaftHost') {
+    def base = file('../target/waft/android/debug/cyberfly-app.apk')
+    inputs.files base, new File(generated, 'AndroidManifest.xml')
+    outputs.dir layout.buildDirectory.dir('waft')
+    doLast {
+        def dest = layout.buildDirectory.dir('waft').get().asFile
+        copy {
+            from zipTree(base)
+            include 'lib/**/*.so'
+            into new File(dest, 'libs')
+            eachFile { path = path.substring(4) }
+            includeEmptyDirs = false
+        }
+        new File(dest, 'AndroidManifest.xml').text = new File(generated, 'AndroidManifest.xml').text.replace('package="io.cyberfly.node"', '')
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepareHost }

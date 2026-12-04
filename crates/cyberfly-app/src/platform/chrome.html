@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><title>Cyberfly local chat</title>
+<p id="status">Checking Chrome’s installed chat model…</p>
+<button id="activate" hidden>Use Chrome for this prompt</button>
+<script>
+(async () => {
+  const status = document.querySelector("#status");
+  const activate = document.querySelector("#activate");
+  let session;
+  let answer = "";
+  try {
+    if (await globalThis.LanguageModel?.availability() === "available") {
+      const {prompt} = await (await fetch(location.pathname + "/input")).json();
+      if (prompt === null) {
+        answer = "Chrome";
+      } else {
+        try {
+          session = await LanguageModel.create();
+        } catch (error) {
+          if (error.name !== "NotAllowedError") throw error;
+          activate.hidden = false;
+          status.textContent = "Chrome needs your permission to run this prompt locally.";
+          session = await new Promise((resolve, reject) => {
+            activate.onclick = () => LanguageModel.create().then(resolve, reject);
+          });
+        }
+        status.textContent = "Generating on this device…";
+        answer = await session.prompt(prompt);
+      }
+    }
+  } finally {
+    session?.destroy();
+    activate.hidden = true;
+    await fetch(location.pathname + "/result", {method:"POST", body:answer});
+    status.textContent = "Return to Cyberfly.";
+    window.close();
+  }
+})();
+</script>

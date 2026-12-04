@@ -3,3 +3,5 @@
 .DS_Store
 Thumbs.db
 /crates/cyberfly-app/android/litert-lm.aar
+/android-host/.gradle/
+/android-host/build/

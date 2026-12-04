@@ -58,6 +58,7 @@ pub struct CyberflyAppState {
     pub show_inference: bool,
     pub inference_busy: bool,
     pub model_preparing: [bool; 2],
+    pub shared_chat: bool,
     pub model_ready: [bool; 2],
     pub model_status: [String; 2],
     pub inference_result: String,
@@ -150,6 +151,7 @@ impl CyberflyAppState {
             show_inference: false,
             inference_busy: false,
             model_preparing: [false; 2],
+            shared_chat: false,
             model_ready: [false; 2],
             model_status: Default::default(),
             inference_result: String::new(),
@@ -963,12 +965,53 @@ pub fn clear_logs_action(app: &mut App, state: &Entity<CyberflyAppState>) {
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub fn run_local_inference(app: &mut App, state: Entity<CyberflyAppState>, text: String, embed: bool) {
     if app.read(&state).inference_busy { return; }
+    let shared = !embed && app.read(&state).shared_chat;
+    if text.trim().is_empty() || text.len() > 4096 {
+        app.update(&state, |s, cx| { s.inference_result = "Enter 1–4096 bytes of text".into(); cx.notify(); });
+        return;
+    }
     app.update(&state, |s, cx| {
         s.inference_busy = true;
         s.inference_result = "Running inference…".into();
         cx.notify();
     });
     let _ = app.spawn(async move |cx| {
+        if shared {
+            if let Ok(reply) = crate::platform::shared_chat(Some(text.clone())).await {
+                cx.update(|app| app.update(&state, |s, cx| {
+                    s.inference_busy = false;
+                    s.inference_result = reply;
+                    cx.notify();
+                }));
+                return;
+            }
+            cx.update(|app| app.update(&state, |s, cx| {
+                s.shared_chat = false;
+                s.model_ready[0] = false;
+                s.model_preparing[0] = true;
+                s.model_status[0] = "Shared chat unavailable. Preparing Waft chat…".into();
+                cx.notify();
+            }));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let progress = state.clone();
+            cx.update(|app| { let _ = app.spawn(async move |cx| {
+                while let Some(message) = rx.recv().await {
+                    cx.update(|app| app.update(&progress, |s, cx| {
+                        if s.model_preparing[0] { s.model_status[0] = message; cx.notify(); }
+                    }));
+                }
+            }); });
+            let ready = crate::platform::download_model(false, tx).await;
+            let success = ready.is_ok();
+            cx.update(|app| app.update(&state, |s, cx| {
+                s.model_preparing[0] = false;
+                s.model_ready[0] = success;
+                s.model_status[0] = ready.unwrap_or_else(|e| format!("Download failed: {e:#}"));
+                if !success { s.inference_busy = false; s.inference_result.clear(); }
+                cx.notify();
+            }));
+            if !success { return; }
+        }
         let result = crate::platform::local_inference(text, embed).await;
         cx.update(|app| app.update(&state, |s, cx| {
             s.inference_busy = false;
@@ -997,8 +1040,14 @@ pub fn download_model(app: &mut App, state: Entity<CyberflyAppState>, embed: boo
         }
     });
     let _ = app.spawn(async move |cx| {
-        let result = crate::platform::download_model(embed, tx).await;
+        let provider = if embed { None } else { crate::platform::shared_chat(None).await.ok() };
+        let shared = provider.is_some();
+        let result = match provider {
+            Some(name) => Ok(format!("Ready · {name}")),
+            None => crate::platform::download_model(embed, tx).await,
+        };
         cx.update(|app| app.update(&state, |s, cx| {
+            if !embed { s.shared_chat = shared; }
             s.model_preparing[index] = false;
             s.model_ready[index] = result.is_ok();
             s.model_status[index] = result.unwrap_or_else(|e| format!("Download failed: {e:#}"));
