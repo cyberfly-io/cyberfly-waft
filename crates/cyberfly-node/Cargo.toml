@@ -1,0 +1,52 @@
+[package]
+name = "cyberfly-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+cyberfly-core = { path = "../cyberfly-core" }
+ed25519-dalek.workspace = true
+hex.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bytes.workspace = true
+dashmap = "6.0"
+futures.workspace = true
+iroh = "1.6"
+iroh-blobs = "0.105"
+iroh-gossip = "0.103"
+iroh-mainline-address-lookup = "0.6"
+iroh-mdns-address-lookup = "0.6"
+iroh-tickets = "1"
+log = "0.4"
+postcard = { version = "1.0", features = ["alloc"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+sled = { version = "0.34", features = ["compression"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync"] }
+tokio-stream = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bytes.workspace = true
+dashmap = "6.0"
+futures.workspace = true
+getrandom.workspace = true
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+iroh-blobs = { version = "0.105", default-features = false }
+iroh-gossip = { version = "0.103", default-features = false, features = ["net"] }
+iroh-tickets = "1"
+n0-future = "0.3"
+wasm-bindgen-futures = "0.4"
+web-time.workspace = true

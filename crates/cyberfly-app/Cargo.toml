@@ -1,0 +1,67 @@
+[package]
+name = "cyberfly-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "cyberfly_app_lib"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "cyberfly-app"
+path = "src/main.rs"
+
+[features]
+default = []
+browser-p2p = ["dep:cyberfly-node-wasm"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+cyberfly-core = { path = "../cyberfly-core" }
+hex.workspace = true
+http.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+waft.workspace = true
+waft-animation.workspace = true
+waft-embedder.workspace = true
+waft-foundation.workspace = true
+waft-material.workspace = true
+waft-painting.workspace = true
+waft-rendering.workspace = true
+waft-services.workspace = true
+waft-widgets.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cyberfly-node = { path = "../cyberfly-node" }
+dirs = "6"
+once_cell.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bytes.workspace = true
+cyberfly-node-wasm = { package = "cyberfly-node", path = "../cyberfly-node", optional = true }
+getrandom.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Storage", "Navigator", "Location"] }
+
+[package.metadata.waft]
+identifier = "io.cyberfly.node"
+name = "Cyberfly Node"
+icon = "assets/icon.png"
+
+[package.metadata.waft.android]
+min_sdk = 31
+target_sdk = 35
+manifest = "android/AndroidManifest.xml"
+
+[package.metadata.waft.ios]
+minimum_version = "15.0"
+info_plist = "ios/Info.plist"
