@@ -177,6 +177,9 @@ pub struct AppSettings {
     pub region: Option<String>,
     pub terms_accepted: bool,
     pub has_started_node_before: bool,
+    pub edge_ai_opt_in: bool,
+    pub edge_ai_require_charging: bool,
+    pub edge_ai_wifi_only: bool,
 }
 
 impl Default for AppSettings {
@@ -200,6 +203,9 @@ impl Default for AppSettings {
             region: None,
             terms_accepted: false,
             has_started_node_before: false,
+            edge_ai_opt_in: false,
+            edge_ai_require_charging: true,
+            edge_ai_wifi_only: true,
         }
     }
 }

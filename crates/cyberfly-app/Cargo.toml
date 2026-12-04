@@ -61,7 +61,11 @@ icon = "assets/icon.png"
 min_sdk = 31
 target_sdk = 35
 manifest = "android/AndroidManifest.xml"
+dependencies = ["android/litert-lm.aar"]
 
 [package.metadata.waft.ios]
 minimum_version = "15.0"
 info_plist = "ios/Info.plist"
+
+[target.'cfg(target_os = "android")'.dependencies]
+cyberfly-node = { path = "../cyberfly-node", features = ["litert-lm"] }

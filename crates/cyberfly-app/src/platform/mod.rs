@@ -188,6 +188,29 @@ where
         .map_err(|_| anyhow!("background Tokio task exited unexpectedly"))?
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub async fn local_inference(text: String, embed: bool) -> Result<String> {
+    use cyberfly_node::inference::{EdgeModelProfile, LocalOutput};
+    anyhow::ensure!(!text.trim().is_empty() && text.len() <= 4096, "Enter 1–4096 bytes of text");
+    spawn_tokio(async move {
+        #[cfg(target_os = "android")]
+        let result = tokio::task::spawn_blocking(move || {
+            let profile = if embed { EdgeModelProfile::EmbeddingGemma2Text270m } else { EdgeModelProfile::Gemma4E2bItLitertLm };
+            let models = std::path::Path::new("/data/data/io.cyberfly.node/files/models");
+            cyberfly_node::inference::litert::execute(models, profile, &text)
+        }).await??;
+        #[cfg(not(target_os = "android"))]
+        let result = {
+            let profile = if embed { EdgeModelProfile::EmbeddingGemma2 } else { EdgeModelProfile::Gemma4E4bItQat };
+            cyberfly_node::inference::desktop::execute(profile, &text).await?
+        };
+        Ok(match result {
+            LocalOutput::Text(value) => value,
+            LocalOutput::Embedding(values) => format!("{} dimensions\n{:?}", values.len(), &values[..values.len().min(8)]),
+        })
+    }).await
+}
+
 #[cfg(any(not(target_arch = "wasm32"), feature = "browser-p2p"))]
 pub fn init_node_logging() {
     node_backend::init_logging();

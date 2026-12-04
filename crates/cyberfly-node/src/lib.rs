@@ -1,6 +1,7 @@
 pub mod common;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod discovery;
+pub mod inference;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod iroh_telemetry;
 pub mod log_buffer;
