@@ -202,6 +202,7 @@ pub async fn local_inference(text: String, embed: bool) -> Result<String> {
         #[cfg(not(target_os = "android"))]
         let result = {
             let profile = if embed { EdgeModelProfile::EmbeddingGemma2 } else { EdgeModelProfile::Gemma4E4bItQat };
+            let _worker = models::desktop_worker(embed).await?;
             cyberfly_node::inference::desktop::execute(profile, &text).await?
         };
         Ok(match result {
@@ -525,47 +526,7 @@ impl LocalNodeSlot {
 #[cfg(target_os = "android")]
 const ANDROID_MODELS: &str = "/data/data/io.cyberfly.node/files/models";
 
-#[cfg(target_os = "android")]
-pub async fn download_model(embed: bool, progress: tokio::sync::mpsc::UnboundedSender<String>) -> Result<String> {
-    use tokio::io::AsyncWriteExt;
-    use sha2::{Digest, Sha256};
-    #[derive(serde::Deserialize)]
-    struct Model { repo: String, revision: String, file: String, sha256: String }
-    spawn_tokio(async move {
-        let catalog: std::collections::HashMap<String, Model> = serde_json::from_str(
-            include_str!("../../../../tools/edge-models.json"))?;
-        let (key, size) = if embed { ("embeddinggemma-2-text-270m", 164626432u64) }
-                          else { ("gemma-4-E2B-it-litert-lm", 2588147712u64) };
-        let model = &catalog[key];
-        let dir = std::path::Path::new(ANDROID_MODELS);
-        tokio::fs::create_dir_all(dir).await?;
-        let dest = dir.join(&model.file);
-        let temp = dest.with_extension("partial");
-        let url = format!("https://huggingface.co/{}/resolve/{}/{}", model.repo, model.revision, model.file);
-        let mut response = reqwest::get(url).await?.error_for_status()?;
-        let mut file = tokio::fs::File::create(&temp).await?;
-        let result: Result<()> = async {
-            let mut hash = Sha256::new();
-            let mut received = 0u64;
-            let mut last_percent = 0;
-            while let Some(chunk) = response.chunk().await? {
-                received += chunk.len() as u64;
-                anyhow::ensure!(received <= size, "Model exceeds expected size");
-                file.write_all(&chunk).await?;
-                hash.update(&chunk);
-                let percent = received * 100 / size;
-                if percent != last_percent {
-                    let _ = progress.send(format!("Downloading {}: {percent}%", model.file));
-                    last_percent = percent;
-                }
-            }
-            anyhow::ensure!(received == size && hex::encode(hash.finalize()) == model.sha256, "Incomplete or damaged model");
-            file.sync_all().await?;
-            tokio::fs::rename(&temp, &dest).await?;
-            Ok(())
-        }.await;
-        if result.is_err() { let _ = tokio::fs::remove_file(temp).await; }
-        result?;
-        Ok(format!("{} ready. Enter text and tap {}.", model.file, if embed { "Embed text" } else { "Generate text" }))
-    }).await
-}
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+mod models;
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+pub use models::download_model;

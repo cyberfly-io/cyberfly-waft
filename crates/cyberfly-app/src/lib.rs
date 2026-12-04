@@ -47,6 +47,10 @@ use crate::theme::{
 
 pub fn launch_app(app: &mut App) {
     let state = init_app_entity(app);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    for embed in [true, false] {
+        state::download_model(app, state.clone(), embed);
+    }
     let root = CyberflyRoot { state }.into_widget();
     let window = WindowConfig {
         title: "Cyberfly Node".to_owned(),

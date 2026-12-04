@@ -93,7 +93,7 @@ impl State for SettingsScreenState {
             let button = |label: &str, embed: bool| {
                 let e = entity.clone();
                 let ctrl = prompt.clone();
-                let listener = if snap.inference_busy { None } else {
+                let listener = if snap.inference_busy || !snap.model_ready[usize::from(embed)] { None } else {
                     Some(Listener::new(move |app: &mut App| {
                         let text = ctrl.text_value(app).to_owned();
                         crate::state::run_local_inference(app, e.clone(), text, embed);
@@ -102,12 +102,15 @@ impl State for SettingsScreenState {
                 OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
             };
             let mut controls = Vec::new();
-            #[cfg(target_os = "android")]
-            for (embed, label) in [(true, "Download embedding model (165 MB)"), (false, "Download chat model (2.59 GB)")] {
-                let e = entity.clone();
-                controls.push(OutlinedButton::new(if snap.inference_busy { None } else {
-                    Some(Listener::new(move |app: &mut App| crate::state::download_model(app, e.clone(), embed)))
-                }, Some(Text::new(label))).into_widget());
+            for (embed, label) in [(true, "Embedding model"), (false, "Chat model")] {
+                let index = usize::from(embed);
+                controls.push(Text::new(format!("{label}: {}", snap.model_status[index])).into_widget());
+                if !snap.model_ready[index] && !snap.model_preparing[index] {
+                    let e = entity.clone();
+                    controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
+                        crate::state::download_model(app, e.clone(), embed);
+                    })), Some(Text::new(format!("Retry {label}")))).into_widget());
+                }
             }
             controls.extend([
                 TextField::new().controller(prompt.erase()).decoration(Some(InputDecoration::new().label_text("Input text"))).into_widget(),
