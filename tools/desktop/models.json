@@ -1,0 +1,126 @@
+{
+  "pp-ocrv5": {
+    "repo": "qefro/pp-OCRv5-6-ncnn",
+    "revision": "aa770c1e01b22010522bfaebe3f9bc4d239984fc",
+    "files": {
+      "en_PP-OCRv5_mobile_rec.bin": {
+        "bytes": 7755880,
+        "sha256": "c26ba22eb782191a21c7d7b6f40fa7ad01ba21c9d09eeb65f13ed118a6d50e70"
+      },
+      "en_PP-OCRv5_mobile_rec.param": {
+        "bytes": 12476,
+        "sha256": "d27a6e41c1ecd1ffe227b81769400b7f67a7e4577eb771ab7d5cbd66e95b1a9c"
+      },
+      "ppocr_keys_en.txt": {
+        "bytes": 1419,
+        "sha256": "91ac4a1f0e8e9e5910d0a7128278249b6389ee3d9bdf19fadce914a490e3ba6c"
+      }
+    }
+  },
+  "pp-ocrv6": {
+    "repo": "qefro/pp-OCRv5-6-ncnn",
+    "revision": "aa770c1e01b22010522bfaebe3f9bc4d239984fc",
+    "files": {
+      "PP_OCRv6_small_rec.bin": {
+        "bytes": 10562152,
+        "sha256": "a674dd8d3bebeac8f9b5ddf40bd4502917783bef5120582d875b69d98bd0ab41"
+      },
+      "PP_OCRv6_small_rec.param": {
+        "bytes": 13853,
+        "sha256": "1fecb3c24adb55ec900a4f5928090e5e960e79f12c58d87e5768541e0462f4d2"
+      },
+      "ppocr_keys_v6.txt": {
+        "bytes": 74949,
+        "sha256": "e07ed91571983f5ee096df61ad7cb585eb79411715553ff14f5882b6052b24e0"
+      }
+    }
+  },
+  "supertonic-3": {
+    "repo": "Supertone/supertonic-3",
+    "revision": "3cadd1ee6394adea1bd021217a0e650ede09a323",
+    "files": {
+      "onnx/duration_predictor.onnx": {
+        "bytes": 3700147,
+        "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"
+      },
+      "onnx/text_encoder.onnx": {
+        "bytes": 36416150,
+        "sha256": "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"
+      },
+      "onnx/vector_estimator.onnx": {
+        "bytes": 256534781,
+        "sha256": "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"
+      },
+      "onnx/vocoder.onnx": {
+        "bytes": 101424195,
+        "sha256": "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"
+      },
+      "onnx/tts.json": {
+        "bytes": 8253,
+        "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"
+      },
+      "onnx/unicode_indexer.json": {
+        "bytes": 277676,
+        "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"
+      },
+      "voice_styles/M1.json": {
+        "bytes": 291748,
+        "sha256": "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b"
+      }
+    }
+  },
+  "mithi-tiny": {
+    "repo": "Oomni/mithi-tiny",
+    "revision": "b56ed156bbcbd059bc70985542c01c16ed1d06ef",
+    "files": {
+      "onnx/decoder.onnx.gz": {
+        "bytes": 6915215,
+        "sha256": "79c4778baf7ba5fe7eb6e866302b7bd8ee40293e64d2816fa10ff107b3ae8d12"
+      },
+      "onnx/depth.bin.gz": {
+        "bytes": 615166,
+        "sha256": "1b0ed26b1077b841014246949f5aeae2b26cb72facf6a67f563585ca4e64b84b"
+      },
+      "onnx/depth.json": {
+        "bytes": 8596,
+        "sha256": "b3bdd65a8544a6abb143df1013857df71dcaa89c0767620c591dbd8c6d22f337"
+      },
+      "onnx/files.json": {
+        "bytes": 233,
+        "sha256": "9904a728352484b0331c346b7ecfc94f1d296bc596b1232868233ae61a1f60c3"
+      },
+      "onnx/mithi.json": {
+        "bytes": 5118,
+        "sha256": "7d488d209a04528f19cd3e3d1dc410dcee12b87e8b9f37195415213c55836a59"
+      },
+      "onnx/old2new.npy.gz": {
+        "bytes": 247546,
+        "sha256": "6f4f5b925eecd742de74571f608ff9a3390c89cae0af30aa378190b04d317855"
+      },
+      "onnx/reader.onnx.gz": {
+        "bytes": 934318,
+        "sha256": "bc7ecf52d343fb3a1fcc484c0124fd8de9cc4d49e44becf3c8d54c5b61680a17"
+      },
+      "onnx/spiece.model.gz": {
+        "bytes": 2238533,
+        "sha256": "9c56eb78e7e3e7a1a6e9158b201538adc01b8805ed8441b1abfe2943daa95081"
+      },
+      "onnx/voices.json": {
+        "bytes": 5373,
+        "sha256": "5c7e1b11c6df8a28ef07040177d9213c16a2a46e2e5f4783c2175e54e7fc7090"
+      },
+      "onnx/word_encoder.onnx.gz": {
+        "bytes": 494120,
+        "sha256": "04ef0bb28cf4b7167e6df0d52285636ce296df4934de245b86c69bf3beb7cd64"
+      },
+      "onnx/writer_kv.onnx.gz": {
+        "bytes": 1168452,
+        "sha256": "df96fd864b7fb721538f5caf4d01c783e6d8e67e0ac2f120b0fc4af496b86229"
+      },
+      "onnx/writer_mem.onnx.gz": {
+        "bytes": 147445,
+        "sha256": "2e69eb098a6de135f2351459189183961f55d9b2e7fc6994a32972561bfc9767"
+      }
+    }
+  }
+}

@@ -62,6 +62,7 @@ pub struct CyberflyAppState {
     pub model_ready: [bool; 2],
     pub model_status: [String; 2],
     pub inference_result: String,
+    pub last_speech_file: Option<String>,
 
     pub entries: Vec<DbEntry>,
     pub blobs: Vec<BlobRecord>,
@@ -155,6 +156,7 @@ impl CyberflyAppState {
             model_ready: [false; 2],
             model_status: Default::default(),
             inference_result: String::new(),
+            last_speech_file: None,
             last_notice: None,
         }
     }
@@ -1051,6 +1053,28 @@ pub fn download_model(app: &mut App, state: Entity<CyberflyAppState>, embed: boo
             s.model_preparing[index] = false;
             s.model_ready[index] = result.is_ok();
             s.model_status[index] = result.unwrap_or_else(|e| format!("Download failed: {e:#}"));
+            cx.notify();
+        }));
+    });
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub fn run_desktop_media(app: &mut App, state: Entity<CyberflyAppState>, input: String, model: &'static str) {
+    if app.read(&state).inference_busy { return; }
+    if input.trim().is_empty() || input.len() > 4096 {
+        app.update(&state, |s, cx| { s.inference_result = "Enter text for speech or an image path for OCR (up to 4096 bytes).".into(); cx.notify(); });
+        return;
+    }
+    app.update(&state, |s, cx| { s.inference_busy = true; s.inference_result = format!("Preparing {model} for local inference…"); cx.notify(); });
+    let _ = app.spawn(async move |cx| {
+        let result = crate::platform::desktop_media(model, input).await;
+        cx.update(|app| app.update(&state, |s, cx| {
+            s.inference_busy = false;
+            s.inference_result = match result {
+                Ok(output) if model.starts_with("pp-ocr") => output,
+                Ok(path) => { s.last_speech_file = Some(path.clone()); format!("WAV saved to {path}") },
+                Err(error) => error.to_string(),
+            };
             cx.notify();
         }));
     });

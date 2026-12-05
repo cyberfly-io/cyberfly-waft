@@ -125,6 +125,11 @@ pub(super) async fn desktop_worker(embed: bool) -> Result<Option<tokio::process:
     let executable = std::env::var_os("CYBERFLY_LLAMA_SERVER")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
+            let binary = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+            if let Ok(exe) = std::env::current_exe() {
+                let bundled = exe.with_file_name("llama-runtime").join(binary);
+                if bundled.is_file() { return bundled; }
+            }
             let staged =
                 std::env::temp_dir().join("waft-native-acceptance/b12977/llama-server.exe");
             if cfg!(windows) && staged.is_file() {

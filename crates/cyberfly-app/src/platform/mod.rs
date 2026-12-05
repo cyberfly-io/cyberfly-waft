@@ -544,3 +544,34 @@ pub async fn shared_chat(prompt: Option<String>) -> Result<String> {
         tokio::task::spawn_blocking(move || shared::request(prompt)).await?
     }).await
 }
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+pub async fn desktop_media(model: &'static str, input: String) -> Result<String> {
+    spawn_tokio(async move {
+        use tokio::io::AsyncWriteExt;
+        let root = app_data_dir();
+        let package = tempfile::tempdir()?;
+        let script = package.path().join("media.py");
+        std::fs::write(&script, include_bytes!("../../../../tools/desktop/media.py"))?;
+        std::fs::write(package.path().join("models.json"), include_bytes!("../../../../tools/desktop/models.json"))?;
+        let helper = std::env::current_exe()?.with_file_name(if cfg!(windows) { "desktop_speech.exe" } else { "desktop_speech" });
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let mut command = tokio::process::Command::new(python);
+        command.args(["-I", "-X", "utf8"]).arg(script).arg(root).arg(model).arg(helper)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command.kill_on_drop(true).spawn().map_err(|e| anyhow!("Starting Python 3.11+ for desktop inference: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Missing worker input"))?;
+        stdin.write_all(input.as_bytes()).await?;
+        drop(stdin);
+        let result = child.wait_with_output().await?;
+        if !result.status.success() {
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            let detail = stderr.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+            return Err(anyhow!("{model}: {detail}"));
+        }
+        let output = String::from_utf8(result.stdout)?;
+        Ok(if output.trim().is_empty() { "No text recognized".into() } else { output.trim().to_owned() })
+    }).await
+}

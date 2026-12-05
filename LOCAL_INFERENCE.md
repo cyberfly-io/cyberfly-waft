@@ -13,6 +13,12 @@ python tools/edge_models.py embeddinggemma-2 ./models --serve /path/to/llama-ser
 
 The tool verifies pinned model digests before each launch. The chat worker listens on loopback port 18741 and the embedding worker on 18742. Stop the workers with Ctrl+C. Model loading and generation can take longer than a minute on a CPU.
 
+### Desktop speech and text recognition
+
+The local inference screen offers Mithi Tiny and Supertonic 3 speech (English) and PP-OCRv5/v6 text-line recognition. Enter text for speech or the path of a cropped line image for OCR. The app saves generated WAVs under its local data directory and can open them in the system audio player. Weights download on first use and are verified against the pinned size and SHA-256 before execution. Prompts and images stay on the desktop. Python 3.11 or newer with pip and venv must be on PATH. The first OCR or Mithi run installs a private runtime under the app data directory.
+
+For a developer build, run `python tools/desktop/build_speech.py target/debug --debug` alongside `cargo build -p cyberfly-app`. The speech helper ships beside the app. For text generation and embeddings, place the native llama.cpp server distribution under `llama-runtime/` beside the app, or set `CYBERFLY_LLAMA_SERVER`.
+
 ## Android development build
 
 From the workspace root, prepare the LiteRT-LM C SDK and native Android libraries. Use a private SDK directory. Keep the SDK's LICENSE and licenses directory when redistributing the libraries. The preparation tool verifies the SDK archive SHA-256 before extraction.

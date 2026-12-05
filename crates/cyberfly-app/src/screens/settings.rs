@@ -117,6 +117,30 @@ impl State for SettingsScreenState {
                 Wrap::new().children([button("Generate text", false), button("Embed text", true)]).into_widget(),
                 Text::new(snap.inference_result.clone()).into_widget(),
             ]);
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+            {
+                let media = |label: &str, model: &'static str| {
+                    let state = entity.clone();
+                    let ctrl = prompt.clone();
+                    let listener = if snap.inference_busy { None } else { Some(Listener::new(move |app: &mut App| {
+                        let input = ctrl.text_value(app).to_owned();
+                        crate::state::run_desktop_media(app, state.clone(), input, model);
+                    })) };
+                    OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
+                };
+                if let Some(path) = snap.last_speech_file.clone() {
+                    let e = entity.clone();
+                    controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
+                        let player = if cfg!(windows) { "explorer.exe" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                        if let Err(error) = std::process::Command::new(player).arg(&path).spawn() {
+                            app.update(&e, |s, cx| { s.inference_result = format!("Opening audio failed: {error}"); cx.notify(); });
+                        }
+                    })), Some(Text::new("Open last speech recording"))).into_widget());
+                }
+                controls.push(Text::new("For speech, enter English text. For OCR, enter a cropped text-line image path. Models download on first use.").into_widget());
+                controls.push(Wrap::new().children([media("Mithi speech", "mithi-tiny"), media("Supertonic speech", "supertonic-3"),
+                    media("PP-OCRv5", "pp-ocrv5"), media("PP-OCRv6", "pp-ocrv6")]).into_widget());
+            }
             let e = entity.clone();
             controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
                 app.update(&e, |s, cx| { s.show_inference = false; cx.notify(); });
