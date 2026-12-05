@@ -29,6 +29,12 @@ struct Vector {
 /// Connect only to operator-owned local llama.cpp services. Never forward prompts
 /// through a system HTTP proxy or follow redirects outside the device.
 pub async fn execute(profile: EdgeModelProfile, text: &str) -> Result<super::LocalOutput> {
+    let result = execute_model(profile, text).await;
+    super::record_execution(profile, result.is_ok());
+    result
+}
+
+async fn execute_model(profile: EdgeModelProfile, text: &str) -> Result<super::LocalOutput> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

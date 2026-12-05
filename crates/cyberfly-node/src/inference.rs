@@ -9,6 +9,15 @@
 
 use serde::{Deserialize, Serialize};
 
+// Local execution evidence is process-local and cannot be supplied by a peer.
+static EXECUTED: std::sync::Mutex<Vec<EdgeModelProfile>> = std::sync::Mutex::new(Vec::new());
+
+fn record_execution(profile: EdgeModelProfile, successful: bool) {
+    let mut profiles = EXECUTED.lock().unwrap_or_else(|p| p.into_inner());
+    profiles.retain(|p| *p != profile);
+    if successful { profiles.push(profile); }
+}
+
 /// Supported AI model profiles across mobile and desktop CyberFly Waft targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -155,6 +164,9 @@ pub fn evaluate_edge_readiness(
     {
         return Err("verified_model_not_installed");
     }
+    if !EXECUTED.lock().unwrap_or_else(|p| p.into_inner()).contains(&required_model) {
+        return Err("model_execution_unverified");
+    }
     Ok(())
 }
 
@@ -238,6 +250,8 @@ mod tests {
             ..Default::default()
         };
         let snap = healthy_desktop_snapshot();
+        record_execution(EdgeModelProfile::Gemma4E4bItQat, true);
+        record_execution(EdgeModelProfile::EmbeddingGemma2, true);
         let adv = build_advertisement_for_profiles(
             &policy,
             &snap,
@@ -259,6 +273,10 @@ mod tests {
             ..Default::default()
         };
         let mut snap = healthy_desktop_snapshot();
+        record_execution(EdgeModelProfile::EmbeddingGemma2Text270m, false);
+        assert_eq!(evaluate_edge_readiness(&policy, &snap, EdgeModelProfile::EmbeddingGemma2Text270m),
+                   Err("model_execution_unverified"));
+        record_execution(EdgeModelProfile::EmbeddingGemma2Text270m, true);
         snap.available_ram_mb = 1024;
         let adv = build_advertisement_for_profiles(
             &policy,

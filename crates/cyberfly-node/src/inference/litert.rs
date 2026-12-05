@@ -28,6 +28,12 @@ unsafe extern "C" {
 /// Execute in a blocking worker. The directory must be app-private. Only the
 /// pinned CPU model for the selected profile may reach LiteRT's native loader.
 pub fn execute(dir: &Path, profile: EdgeModelProfile, text: &str) -> Result<LocalOutput> {
+    let result = execute_model(dir, profile, text);
+    super::record_execution(profile, result.is_ok());
+    result
+}
+
+fn execute_model(dir: &Path, profile: EdgeModelProfile, text: &str) -> Result<LocalOutput> {
     ensure!(
         !text.trim().is_empty() && text.len() <= 4096,
         "Enter 1–4096 bytes of text"
