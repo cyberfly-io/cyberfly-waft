@@ -223,7 +223,7 @@ jobs:
     name: Android (arm64 APK)
     runs-on: ubuntu-24.04
     env:
-      LITERT_LM_SDK: ${{ runner.temp }}/cyberfly-litert-sdk
+      LITERT_LM_SDK: /tmp/cyberfly-litert-sdk
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
