@@ -272,6 +272,15 @@ impl StatelessWidget for HomeScreen {
                                 .unwrap_or_else(|| "—".to_owned()),
                             STATUS_GREEN,
                         ),
+                        (
+                            "Crawl Mesh (Iroh)",
+                            format!(
+                                "{} tasks / {} sites",
+                                snap.node_status.crawl_tasks_completed,
+                                snap.node_status.crawl_domains_verified
+                            ),
+                            ACCENT_INDIGO,
+                        ),
                     ]),
                 ])
                 .into_widget(),

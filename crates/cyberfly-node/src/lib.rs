@@ -1,5 +1,7 @@
 pub mod common;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod crawl_worker;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod discovery;
 pub mod inference;
 #[cfg(not(target_arch = "wasm32"))]

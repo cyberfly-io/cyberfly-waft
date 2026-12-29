@@ -208,6 +208,8 @@ pub fn parse_overview_response(body: &str) -> Result<RemoteNodeSnapshot> {
         sync_operations: 0,
         latency_requests_sent: 0,
         latency_responses_received: 0,
+        crawl_tasks_completed: 0,
+        crawl_domains_verified: 0,
     };
 
     Ok(RemoteNodeSnapshot {

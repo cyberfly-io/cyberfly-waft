@@ -37,6 +37,10 @@ use url::Url;
 
 use crate::common::{DATA_TOPIC, SYNC_TOPIC};
 pub use crate::common::parse_dial_target;
+use crate::crawl_worker::{
+    CYBERFLY_CRAWL_JOBS_TOPIC_BYTES, CYBERFLY_CRAWL_RESULTS_TOPIC_BYTES, CrawlMeshWorker,
+    CrawlStats,
+};
 use crate::discovery::{
     ANNOUNCE_INTERVAL_SECS, DiscoveryMessage, DiscoveryNode, LatencyRequest, LatencyResponse,
     NodeCapabilities, PeerAnnouncement, PeerDiscoveryAnnouncement, PeerListAnnouncement,
@@ -212,6 +216,7 @@ pub struct CyberflyNode {
     shared_state: Arc<RwLock<SharedNodeState>>,
     peer_registry: Arc<RwLock<PeerRegistry>>,
     storage: Arc<Storage>,
+    crawl_stats: Arc<CrawlStats>,
     _resilience: Arc<NetworkResilience>,
 }
 
@@ -353,6 +358,8 @@ impl CyberflyNode {
         let task_state = shared_state.clone();
         let task_registry = peer_registry.clone();
         let task_resilience = resilience.clone();
+        let crawl_stats = Arc::new(CrawlStats::default());
+        let task_crawl_stats = crawl_stats.clone();
 
         let task_ep = endpoint.clone();
         tokio::spawn(async move {
@@ -370,6 +377,7 @@ impl CyberflyNode {
                 task_resilience,
                 task_state,
                 task_registry,
+                task_crawl_stats,
             )
             .await;
         });
@@ -387,6 +395,7 @@ impl CyberflyNode {
             shared_state,
             peer_registry,
             storage,
+            crawl_stats,
             _resilience: resilience,
         })
     }
@@ -441,6 +450,14 @@ impl CyberflyNode {
             sync_operations: state.sync_operations as u32,
             latency_requests_sent: state.latency_requests_sent,
             latency_responses_received: state.latency_responses_received,
+            crawl_tasks_completed: self
+                .crawl_stats
+                .tasks_completed
+                .load(std::sync::atomic::Ordering::Relaxed),
+            crawl_domains_verified: self
+                .crawl_stats
+                .domains_verified
+                .load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -836,6 +853,7 @@ async fn run_node_loop(
     resilience: Arc<NetworkResilience>,
     shared_state: Arc<RwLock<SharedNodeState>>,
     peer_registry: Arc<RwLock<PeerRegistry>>,
+    crawl_stats: Arc<CrawlStats>,
 ) {
     let sync_manager = Arc::new(SyncManager::new(storage.clone(), node_id.clone()));
     if let Err(e) = sync_manager.sync_store().load_from_storage().await {
@@ -1253,6 +1271,56 @@ async fn run_node_loop(
                 });
             }
         });
+    }
+
+    // 7. Qefro Intel Distributed Crawl Mesh (whitelisted Ed25519 coordinator + SSRF-hardened)
+    {
+        let crawl_jobs_sender: Arc<Mutex<Option<GossipSender>>> = Arc::new(Mutex::new(None));
+        let crawl_results_sender: Arc<Mutex<Option<GossipSender>>> = Arc::new(Mutex::new(None));
+
+        if let Ok(res_topic) = gossip
+            .subscribe(
+                TopicId::from_bytes(CYBERFLY_CRAWL_RESULTS_TOPIC_BYTES),
+                bootstrap_peers.clone(),
+            )
+            .await
+        {
+            let (sender, mut receiver) = res_topic.split();
+            *crawl_results_sender.lock().await = Some(sender);
+            // Keep results subscription alive on the gossip mesh
+            tokio::spawn(async move {
+                while let Some(_ev) = receiver.next().await {}
+            });
+        }
+
+        if let Ok(jobs_topic) = gossip
+            .subscribe(
+                TopicId::from_bytes(CYBERFLY_CRAWL_JOBS_TOPIC_BYTES),
+                bootstrap_peers.clone(),
+            )
+            .await
+        {
+            let (sender, mut receiver) = jobs_topic.split();
+            *crawl_jobs_sender.lock().await = Some(sender);
+            let crawl_worker = CrawlMeshWorker::new(
+                signing_key.clone(),
+                crawl_jobs_sender.clone(),
+                crawl_results_sender.clone(),
+                crawl_stats.clone(),
+            );
+            let local_ep_id = endpoint.id();
+            tokio::spawn(async move {
+                while let Some(event) = receiver.next().await {
+                    let Ok(GossipEvent::Received(msg)) = event else {
+                        continue;
+                    };
+                    if msg.delivered_from == local_ep_id {
+                        continue;
+                    }
+                    crawl_worker.handle_job_gossip(&msg.content);
+                }
+            });
+        }
     }
 
     // Initial bootstrap sync after 5s

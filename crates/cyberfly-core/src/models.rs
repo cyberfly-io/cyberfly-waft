@@ -97,6 +97,10 @@ pub struct NodeStatus {
     pub sync_operations: u32,
     pub latency_requests_sent: u64,
     pub latency_responses_received: u64,
+    #[serde(default)]
+    pub crawl_tasks_completed: u64,
+    #[serde(default)]
+    pub crawl_domains_verified: u64,
 }
 
 impl NodeStatus {

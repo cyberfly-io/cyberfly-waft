@@ -355,6 +355,8 @@ impl CyberflyNode {
             sync_operations: st.sync_operations,
             latency_requests_sent: 0,
             latency_responses_received: 0,
+            crawl_tasks_completed: 0,
+            crawl_domains_verified: 0,
         }
     }
 
