@@ -1,0 +1,299 @@
+name: Build Desktop and Android
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WAFT_CLI_VERSION: 0.18.2
+
+jobs:
+  test:
+    name: Core and node tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Run workspace library tests
+        run: cargo test -p cyberfly-core -p cyberfly-node --locked
+
+  linux:
+    name: Linux (deb, portable)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libasound2-dev \
+            patchelf
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Cache cargo-waft
+        id: waft-cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-waft*
+          key: ${{ runner.os }}-${{ runner.arch }}-waft-cli-${{ env.WAFT_CLI_VERSION }}
+
+      - name: Install cargo-waft
+        if: steps.waft-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install waft-cli --version "$WAFT_CLI_VERSION" --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare Android metadata library required by Waft
+        run: python3 tools/prepare_litert.py "$RUNNER_TEMP/cyberfly-litert-sdk"
+
+      - name: Build .deb
+        working-directory: crates/cyberfly-app
+        run: cargo waft build deb
+
+      - name: Build portable Linux folder
+        working-directory: crates/cyberfly-app
+        run: cargo waft build linux
+
+      - name: Archive portable Linux build
+        run: tar -C target/waft/linux/release -czf target/waft/linux/release/cyberfly-app-linux-x64.tar.gz "Cyberfly Node"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberfly-waft-linux-x64
+          if-no-files-found: error
+          path: |
+            target/waft/deb/release/*.deb
+            target/waft/linux/release/cyberfly-app-linux-x64.tar.gz
+
+  macos:
+    name: macOS (app, dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Cache cargo-waft
+        id: waft-cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-waft*
+          key: ${{ runner.os }}-${{ runner.arch }}-waft-cli-${{ env.WAFT_CLI_VERSION }}
+
+      - name: Install cargo-waft
+        if: steps.waft-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install waft-cli --version "$WAFT_CLI_VERSION" --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare Android metadata library required by Waft
+        run: python3 tools/prepare_litert.py "$RUNNER_TEMP/cyberfly-litert-sdk"
+
+      - name: Build .app bundle
+        working-directory: crates/cyberfly-app
+        run: cargo waft build macos
+
+      - name: Build .dmg
+        working-directory: crates/cyberfly-app
+        run: cargo waft build dmg
+
+      - name: Archive .app bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "target/waft/macos/release/Cyberfly Node.app" \
+            "target/waft/macos/release/cyberfly-app-macos.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberfly-waft-macos
+          if-no-files-found: error
+          path: |
+            target/waft/dmg/release/*.dmg
+            target/waft/macos/release/cyberfly-app-macos.zip
+
+  windows:
+    name: Windows (folder, msi, nsis)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Cache cargo-waft
+        id: waft-cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-waft*
+          key: ${{ runner.os }}-${{ runner.arch }}-waft-cli-${{ env.WAFT_CLI_VERSION }}
+
+      - name: Install cargo-waft
+        if: steps.waft-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install waft-cli --version "$WAFT_CLI_VERSION" --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare Android metadata library required by Waft
+        run: python tools/prepare_litert.py "$RUNNER_TEMP/cyberfly-litert-sdk"
+
+      - name: Build Windows folder
+        working-directory: crates/cyberfly-app
+        run: cargo waft build windows
+
+      - name: Build MSI installer
+        working-directory: crates/cyberfly-app
+        run: cargo waft build msi
+
+      - name: Build NSIS installer
+        working-directory: crates/cyberfly-app
+        run: cargo waft build nsis
+
+      - name: Archive portable Windows build
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path "target/waft/windows/release/Cyberfly Node" `
+            -DestinationPath "target/waft/windows/release/cyberfly-app-windows-x64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberfly-waft-windows-x64
+          if-no-files-found: error
+          path: |
+            target/waft/msi/release/*.msi
+            target/waft/nsis/release/*.exe
+            target/waft/windows/release/cyberfly-app-windows-x64.zip
+
+  android:
+    name: Android (arm64 APK)
+    runs-on: ubuntu-24.04
+    env:
+      LITERT_LM_SDK: ${{ runner.temp }}/cyberfly-litert-sdk
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Set up Android SDK and NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Add Android Rust target
+        run: rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Cache cargo-waft
+        id: waft-cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-waft*
+          key: ${{ runner.os }}-${{ runner.arch }}-waft-cli-${{ env.WAFT_CLI_VERSION }}
+
+      - name: Install cargo-waft
+        if: steps.waft-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install waft-cli --version "$WAFT_CLI_VERSION" --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare LiteRT-LM Android library
+        run: python3 tools/prepare_litert.py "$LITERT_LM_SDK"
+
+      - name: Configure Android release signing
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/cyberfly-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_PASSWORD" > "$RUNNER_TEMP/keystore-password"
+          printf '%s' "$ANDROID_KEY_PASSWORD" > "$RUNNER_TEMP/key-password"
+          {
+            echo "WAFT_ANDROID_KEYSTORE=$RUNNER_TEMP/cyberfly-release.keystore"
+            echo "WAFT_ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "WAFT_ANDROID_STORE_PASSWORD_FILE=$RUNNER_TEMP/keystore-password"
+            echo "WAFT_ANDROID_KEY_PASSWORD_FILE=$RUNNER_TEMP/key-password"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        working-directory: crates/cyberfly-app
+        run: cargo waft build apk
+
+      - name: Verify APK
+        run: |
+          apk=$(find target/waft/android -name '*.apk' -print -quit)
+          test -f "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/liblitert-lm.so
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberfly-waft-android-arm64
+          if-no-files-found: error
+          path: ${{ env.APK }}
