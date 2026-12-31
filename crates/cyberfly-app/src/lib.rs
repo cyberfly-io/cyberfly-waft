@@ -22,9 +22,9 @@ use waft_material::{
 use waft_painting::EdgeInsetsGeometry;
 use waft_rendering::MainAxisSize;
 use waft_widgets::{
-    Builder, BuildContext, Column, Container, CrossAxisAlignment, Expanded, Icon, IconData,
-    MainAxisAlignment, Padding, PreferredSizeWidgetRef, Row, SizedBox, StatelessWidget, Text,
-    WidgetRef,
+    BuildContext, Builder, Column, Container, CrossAxisAlignment, Expanded, Icon, IconData,
+    MainAxisAlignment, Padding, PreferredSizeWidgetRef, Row, SafeArea, SizedBox, StatelessWidget,
+    Text, WidgetRef,
 };
 
 use crate::platform::embedded_p2p_supported;
@@ -80,6 +80,7 @@ impl StatelessWidget for CyberflyRoot {
 
         MaterialApp::new()
             .title("Cyberfly Node")
+            .debug_show_checked_mode_banner(false)
             .theme(light)
             .dark_theme(dark)
             .theme_mode(theme_mode)
@@ -295,22 +296,8 @@ impl AppShell {
         snap: CyberflyAppState,
     ) -> WidgetRef {
         Builder::new(move |app: &mut App, context: BuildContext| {
-            Column::new()
-                .main_axis_size(MainAxisSize::Min)
-                .spacing(8.0)
-                .children([
-                    IconButton::new(
-                        Some(Listener::new(move |app: &mut App| {
-                            Scaffold::of(app, context).open_drawer(app);
-                        })),
-                        Icon::new(Some(Icons::menu())),
-                    )
-                    .tooltip("Open navigation menu")
-                    .into_widget(),
-                    Padding::new(EdgeInsetsGeometry::only(0.0, 4.0, 0.0, 20.0))
-                        .child(Self::quick_fab(app, context, &state, &snap, false))
-                        .into_widget(),
-                ])
+            Padding::new(EdgeInsets::all(8.0))
+                .child(Self::quick_fab(app, context, &state, &snap, false))
                 .into_widget()
         })
         .into_widget()
@@ -425,21 +412,45 @@ impl StatelessWidget for AppShell {
         let snap = app.read(&self.state).clone();
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         if snap.show_inference {
-            return Scaffold::new().body(SettingsScreen { state: self.state.clone(), inference_only: true }).into_widget();
-        }
-        let inference_button = || {
+            let scheme = Theme::of(app, context).color_scheme.clone();
             let e = self.state.clone();
-            waft_material::OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
-                app.update(&e, |s, cx| { s.show_inference = true; cx.notify(); });
-            })), Some(Text::new("Test local inference"))).into_widget()
-        };
+            let back = IconButton::new(
+                Some(Listener::new(move |app| {
+                    app.update(&e, |s, cx| {
+                        s.show_inference = false;
+                        cx.notify();
+                    });
+                })),
+                Icon::new(Some(Icons::arrow_back())),
+            )
+            .tooltip("Back")
+            .into_widget();
+            let inference_bar = AppBar::new()
+                .title(
+                    Text::new("Local Inference")
+                        .style(TextStyle::new().font_size(18.0).font_weight(FontWeight::W700)),
+                )
+                .leading(back)
+                .background_color(scheme.surface_container_low())
+                .elevation(0.0)
+                .scrolled_under_elevation(0.0);
+            return Scaffold::new()
+                .app_bar(PreferredSizeWidgetRef::new(inference_bar))
+                .background_color(scheme.surface_container_lowest())
+                .body(SafeArea::new(SettingsScreen {
+                    inference_only: true,
+                    state: self.state.clone(),
+                }))
+                .into_widget();
+        }
         if snap.onboarding != OnboardingStep::Complete || snap.is_locked {
             let onboarding = OnboardingScreen {
-                    state: self.state.clone(),
-                }.into_widget();
-            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-            let onboarding = Column::new().children([Expanded::new(onboarding).into_widget(), inference_button()]).into_widget();
-            return Scaffold::new().body(onboarding).into_widget();
+                state: self.state.clone(),
+            }
+            .into_widget();
+            return Scaffold::new()
+                .body(SafeArea::new(onboarding))
+                .into_widget();
         }
 
         let size_class = WindowSizeClass::of(app, context);
@@ -495,12 +506,31 @@ impl StatelessWidget for AppShell {
         } else if let Some(ref notice) = snap.last_notice {
             banner_children.push(Self::status_banner(&self.state, notice, false));
         }
-        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
-        banner_children.push(inference_button());
         banner_children.push(Expanded::new(page).into_widget());
-        let main_pane = Column::new().children(banner_children).into_widget();
+        let main_pane = Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .children(banner_children)
+            .into_widget();
 
-        let status_pill = if snap.node_action_busy {
+        let compact_nav = nav_type == NavigationSuiteType::NavigationBar;
+        let status_color = if snap.node_action_busy {
+            STATUS_AMBER
+        } else if snap.node_status.is_running {
+            STATUS_GREEN
+        } else {
+            color_scheme.on_surface_variant()
+        };
+        let status_widget: WidgetRef = if compact_nav {
+            Container::new()
+                .width(9.0)
+                .height(9.0)
+                .decoration(
+                    BoxDecoration::new()
+                        .color(status_color)
+                        .border_radius(BorderRadius::circular(999.0)),
+                )
+                .into_widget()
+        } else if snap.node_action_busy {
             status_badge("Syncing", STATUS_AMBER)
         } else if snap.node_status.is_running {
             status_badge("Online", STATUS_GREEN)
@@ -515,6 +545,7 @@ impl StatelessWidget for AppShell {
 
         let title_row = Row::new()
             .spacing(10.0)
+            .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .children([
                 Container::new()
@@ -539,39 +570,31 @@ impl StatelessWidget for AppShell {
                 })
                 .style(TextStyle::new().font_size(17.0).font_weight(FontWeight::W700))
                 .into_widget(),
-                status_pill,
+                status_widget,
             ])
             .into_widget();
 
-        let actions = vec![
-            IconButton::new(
-                Some(Listener::new({
-                    let e = self.state.clone();
-                    move |app| {
-                        app.update(&e, |s, cx| {
-                            s.nav_index = 4;
-                            cx.notify();
-                        });
-                    }
-                })),
-                Icon::new(Some(Icons::cloud_download())),
-            )
-            .tooltip("Blobs & P2P")
-            .into_widget(),
-            IconButton::new(
-                Some(Listener::new({
-                    let e = self.state.clone();
-                    move |app| {
-                        app.update(&e, |s, cx| {
-                            s.nav_index = 5;
-                            cx.notify();
-                        });
-                    }
-                })),
-                Icon::new(Some(Icons::terminal())),
-            )
-            .tooltip("Node Console")
-            .into_widget(),
+        let mut actions: Vec<WidgetRef> = Vec::new();
+        if !compact_nav {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+            actions.push(
+                IconButton::new(
+                    Some(Listener::new({
+                        let e = self.state.clone();
+                        move |app| {
+                            app.update(&e, |s, cx| {
+                                s.show_inference = true;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    Icon::new(Some(Icons::memory())),
+                )
+                .tooltip("Local Inference")
+                .into_widget(),
+            );
+        }
+        actions.push(
             IconButton::new(
                 Some(Listener::new({
                     let e = self.state.clone();
@@ -581,21 +604,25 @@ impl StatelessWidget for AppShell {
             )
             .tooltip("Toggle Theme")
             .into_widget(),
-            IconButton::new(
-                Some(Listener::new({
-                    let e = self.state.clone();
-                    move |app| {
-                        app.update(&e, |s, cx| {
-                            s.is_locked = true;
-                            cx.notify();
-                        });
-                    }
-                })),
-                Icon::new(Some(Icons::lock())),
-            )
-            .tooltip("Lock App")
-            .into_widget(),
-        ];
+        );
+        if !compact_nav {
+            actions.push(
+                IconButton::new(
+                    Some(Listener::new({
+                        let e = self.state.clone();
+                        move |app| {
+                            app.update(&e, |s, cx| {
+                                s.is_locked = true;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    Icon::new(Some(Icons::lock())),
+                )
+                .tooltip("Lock App")
+                .into_widget(),
+            );
+        }
 
         let mut app_bar = AppBar::new()
             .title(title_row)
@@ -691,7 +718,8 @@ impl StatelessWidget for AppShell {
 
         Scaffold::new()
             .drawer(Self::modal_drawer(selected, self.state.clone(), snap))
-            .body(suite)
+            .background_color(color_scheme.surface_container_low())
+            .body(SafeArea::new(suite))
             .into_widget()
     }
 }

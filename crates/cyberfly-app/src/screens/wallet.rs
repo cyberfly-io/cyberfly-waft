@@ -9,15 +9,16 @@ use waft_material::{
     OutlinedButton, SegmentedButton, TextField, Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, Container, CrossAxisAlignment, Icon, MainAxisAlignment, Row, State,
-    StateData, StatefulWidget, Text, TextEditingController, WidgetRef, state_accessors,
+    AnyBoxConstraints, BuildContext, Column, Container, CrossAxisAlignment, Expanded, Icon,
+    LayoutBuilder, Row, State, StateData, StatefulWidget, Text, TextEditingController, WidgetRef,
+    Wrap, state_accessors,
 };
 
 use crate::screens::{page_scroll, show_pin_confirm_dialog, show_qr_dialog};
 use crate::state::{CyberflyAppState, refresh_kadena_action, submit_kadena_tx};
 use crate::theme::{
-    ACCENT_CYAN, ACCENT_INDIGO, BORDER_SUBTLE, CopyableRow, STATUS_AMBER, STATUS_GREEN,
-    SURFACE_ELEVATED, hero_card, metric_grid, section_card_icon, short_id, status_badge,
+    ACCENT_CYAN, ACCENT_INDIGO, CopyableRow, STATUS_AMBER, STATUS_GREEN, adaptive_accent,
+    hero_card, metric_grid, section_card_icon, short_id, status_badge,
 };
 
 #[derive(Debug, Clone)]
@@ -76,6 +77,10 @@ impl State for WalletScreenState {
         let amt_ctrl = app.get(self).amount_ctrl.clone().expect("amount ctrl");
         let send_cfly = app.get(self).send_cfly;
 
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == waft::Brightness::Dark;
+        let muted = scheme.on_surface_variant();
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
         let account = snap
             .wallet
             .as_ref()
@@ -127,8 +132,9 @@ impl State for WalletScreenState {
                             STATUS_AMBER,
                         ),
                     ]),
-                    Row::new()
+                    Wrap::new()
                         .spacing(10.0)
+                        .run_spacing(10.0)
                         .children([
                             FilledButton::tonal(
                                 Some(Listener::new(move |app| {
@@ -142,6 +148,7 @@ impl State for WalletScreenState {
                                 })),
                                 Some(
                                     Row::new()
+                                        .main_axis_size(waft::MainAxisSize::Min)
                                         .spacing(6.0)
                                         .children([
                                             Icon::new(Some(Icons::qr_code()))
@@ -158,6 +165,7 @@ impl State for WalletScreenState {
                                 })),
                                 Some(
                                     Row::new()
+                                        .main_axis_size(waft::MainAxisSize::Min)
                                         .spacing(6.0)
                                         .children([
                                             Icon::new(Some(Icons::refresh()))
@@ -212,10 +220,14 @@ impl State for WalletScreenState {
                         .padding(EdgeInsets::all(12.0))
                         .decoration(
                             BoxDecoration::new()
-                                .color(SURFACE_ELEVATED)
-                                .border_radius(BorderRadius::circular(10.0))
+                                .color(if dark {
+                                    scheme.surface_container_high()
+                                } else {
+                                    waft::Color::new(0xFFF1F5F9)
+                                })
+                                .border_radius(BorderRadius::circular(12.0))
                                 .border(Border::all(
-                                    BORDER_SUBTLE,
+                                    scheme.outline_variant(),
                                     1.0,
                                     BorderStyle::Solid,
                                     0.0,
@@ -234,7 +246,7 @@ impl State for WalletScreenState {
                                     .style(TextStyle::new().font_weight(FontWeight::W600))
                                     .into_widget(),
                                     Text::new(status)
-                                        .style(TextStyle::new().font_size(12.0).color(ACCENT_CYAN))
+                                        .style(TextStyle::new().font_size(12.0).color(cyan))
                                         .into_widget(),
                                 ]),
                         )
@@ -251,7 +263,7 @@ impl State for WalletScreenState {
             vec![
                 ButtonSegment::new(0usize)
                     .icon(Icon::new(Some(Icons::token())))
-                    .label(Text::new("Send CFLY (Gas Station)")),
+                    .label(Text::new("Send CFLY")),
                 ButtonSegment::new(1usize)
                     .icon(Icon::new(Some(Icons::currency_exchange())))
                     .label(Text::new("Send KDA")),
@@ -265,7 +277,6 @@ impl State for WalletScreenState {
         })
         .into_widget();
 
-        let muted = Theme::of(app, context).color_scheme.on_surface_variant();
         let _ = Divider::new();
 
         let send_section = section_card_icon(
@@ -304,84 +315,105 @@ impl State for WalletScreenState {
                                         .border(OutlineInputBorder::new()),
                                 ))
                                 .into_widget(),
-                            Row::new()
-                                .main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                                .children([
-                                    Text::new(if send_cfly {
-                                        "Zero-KDA gas covered by Cyberfly gas station"
-                                    } else {
-                                        "Standard coin.GAS paid by sender"
-                                    })
-                                    .style(TextStyle::new().font_size(12.0).color(muted))
-                                    .into_widget(),
-                                    FilledButton::new(
-                                        Some(Listener::new(move |app| {
-                                            let dest = to_c.text_value(app).trim().to_owned();
-                                            let amount_res = amt_c.text_value(app).trim().parse::<f64>();
-                                            let wallet_opt = app.read(&e_send).wallet.clone();
-                                            let cfg = app.read(&e_send).kadena_config.clone();
+                            LayoutBuilder::new(move |_app, _ctx, constraints: AnyBoxConstraints| {
+                                let to_c = to_c.clone();
+                                let amt_c = amt_c.clone();
+                                let e_send = e_send.clone();
+                                let hint = Text::new(if send_cfly {
+                                    "Zero-KDA gas covered by Cyberfly gas station"
+                                } else {
+                                    "Standard coin.GAS paid by sender"
+                                })
+                                .style(TextStyle::new().font_size(12.0).color(muted))
+                                .into_widget();
+                                let send_btn = FilledButton::new(
+                                    Some(Listener::new(move |app| {
+                                        let dest = to_c.text_value(app).trim().to_owned();
+                                        let amount_res = amt_c.text_value(app).trim().parse::<f64>();
+                                        let wallet_opt = app.read(&e_send).wallet.clone();
+                                        let cfg = app.read(&e_send).kadena_config.clone();
 
-                                            let Ok(amount) = amount_res else {
-                                                app.update(&e_send, |s, cx| {
-                                                    s.last_error = Some("Enter a valid numeric amount.".to_owned());
-                                                    cx.notify();
-                                                });
-                                                return;
-                                            };
-                                            let Some(w) = wallet_opt else {
-                                                return;
-                                            };
-                                            let symbol = if send_cfly { "CFLY" } else { "KDA" };
-                                            let desc = format!(
-                                                "Transfer {amount} {symbol} to {} on Chain 1?",
-                                                short_id(&dest)
-                                            );
-                                            let e_confirm = e_send.clone();
-                                            let to_clear = to_c.clone();
-                                            let amt_clear = amt_c.clone();
+                                        let Ok(amount) = amount_res else {
+                                            app.update(&e_send, |s, cx| {
+                                                s.last_error = Some("Enter a valid numeric amount.".to_owned());
+                                                cx.notify();
+                                            });
+                                            return;
+                                        };
+                                        let Some(w) = wallet_opt else {
+                                            return;
+                                        };
+                                        let symbol = if send_cfly { "CFLY" } else { "KDA" };
+                                        let desc = format!(
+                                            "Transfer {amount} {symbol} to {} on Chain 1?",
+                                            short_id(&dest)
+                                        );
+                                        let e_confirm = e_send.clone();
+                                        let to_clear = to_c.clone();
+                                        let amt_clear = amt_c.clone();
 
-                                            show_pin_confirm_dialog(
-                                                app,
-                                                context,
-                                                e_send.clone(),
-                                                format!("Sign {symbol} Transfer"),
-                                                desc,
-                                                move |app, _ctx| {
-                                                    let cmd = if send_cfly {
-                                                        build_transfer_cfly_tx(&cfg, &w, &dest, amount)
-                                                    } else {
-                                                        build_transfer_kda_tx(&cfg, &w, &dest, amount)
-                                                    };
-                                                    to_clear.set_text(app, "");
-                                                    amt_clear.set_text(app, "");
-                                                    submit_kadena_tx(
-                                                        app,
-                                                        e_confirm.clone(),
-                                                        format!("Send {amount} {symbol}"),
-                                                        cmd,
-                                                    );
-                                                },
-                                            );
-                                        })),
-                                        Some(
-                                            Row::new()
-                                                .spacing(6.0)
-                                                .children([
-                                                    Icon::new(Some(Icons::send()))
-                                                        .size(16.0)
-                                                        .into_widget(),
-                                                    Text::new(if send_cfly {
-                                                        "Send CFLY"
-                                                    } else {
-                                                        "Send KDA"
-                                                    })
+                                        show_pin_confirm_dialog(
+                                            app,
+                                            context,
+                                            e_send.clone(),
+                                            format!("Sign {symbol} Transfer"),
+                                            desc,
+                                            move |app, _ctx| {
+                                                let cmd = if send_cfly {
+                                                    build_transfer_cfly_tx(&cfg, &w, &dest, amount)
+                                                } else {
+                                                    build_transfer_kda_tx(&cfg, &w, &dest, amount)
+                                                };
+                                                to_clear.set_text(app, "");
+                                                amt_clear.set_text(app, "");
+                                                submit_kadena_tx(
+                                                    app,
+                                                    e_confirm.clone(),
+                                                    format!("Send {amount} {symbol}"),
+                                                    cmd,
+                                                );
+                                            },
+                                        );
+                                    })),
+                                    Some(
+                                        Row::new()
+                                            .main_axis_size(waft::MainAxisSize::Min)
+                                            .spacing(6.0)
+                                            .children([
+                                                Icon::new(Some(Icons::send()))
+                                                    .size(16.0)
                                                     .into_widget(),
-                                                ]),
-                                        ),
-                                    )
-                                    .into_widget(),
-                                ])
-                                .into_widget(),
+                                                Text::new(if send_cfly {
+                                                    "Send CFLY"
+                                                } else {
+                                                    "Send KDA"
+                                                })
+                                                .into_widget(),
+                                            ]),
+                                    ),
+                                )
+                                .into_widget();
+                                if constraints.max_width.is_finite()
+                                    && constraints.max_width >= 460.0
+                                {
+                                    Row::new()
+                                        .main_axis_alignment(waft::MainAxisAlignment::SpaceBetween)
+                                        .spacing(10.0)
+                                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                                        .children([
+                                            Expanded::new(hint).into_widget(),
+                                            send_btn,
+                                        ])
+                                        .into_widget()
+                                } else {
+                                    Column::new()
+                                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                                        .spacing(10.0)
+                                        .children([hint, send_btn])
+                                        .into_widget()
+                                }
+                            })
+                            .into_widget(),
                         ],
                         tx_banner,
                     ]

@@ -2,15 +2,17 @@ use std::rc::Rc;
 
 use cyberfly_core::models::{BackendMode, ThemePreference};
 use waft::{
-    App, Entity, FontWeight, IntoWidget, TextEditingControllerLeaf, TextStyle,
+    App, Border, BorderRadius, BorderStyle, BoxDecoration, EdgeInsets, Entity, FontWeight,
+    IntoWidget, TextEditingControllerLeaf, TextStyle,
 };
 use waft_foundation::{Handle, Listener, Ref};
 use waft_material::{
-    AlertDialog, ButtonSegment, Divider, FilledButton, Icons, InputDecoration, ListTile,
-    OutlineInputBorder, OutlinedButton, SegmentedButton, ShowDialog, Switch, TextButton, TextField,
+    AlertDialog, ButtonSegment, Divider, FilledButton, Icons, InputDecoration,
+    LinearProgressIndicator, ListTile, OutlineInputBorder, OutlinedButton, SegmentedButton,
+    ShowDialog, Switch, TextButton, TextField, Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, CrossAxisAlignment, Icon, Navigator, Row, State, StateData,
+    BuildContext, Column, Container, CrossAxisAlignment, Icon, Navigator, Row, State, StateData,
     StatefulWidget, Text, TextEditingController, WidgetRef, Wrap, state_accessors,
 };
 
@@ -20,8 +22,8 @@ use crate::state::{
     CyberflyAppState, refresh_remote_action, reset_wallet_and_node, set_theme_preference,
 };
 use crate::theme::{
-    ACCENT_CYAN, ACCENT_INDIGO, STATUS_RED, TEXT_MUTED, copy_with_snack, section_card_icon,
-    show_snack,
+    ACCENT_CYAN, ACCENT_INDIGO, STATUS_AMBER, STATUS_GREEN, STATUS_RED, adaptive_accent,
+    copy_with_snack, section_card_icon, show_snack, status_badge,
 };
 
 #[derive(Debug, Clone)]
@@ -90,55 +92,208 @@ impl State for SettingsScreenState {
         #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         if self.widget(app).inference_only {
             let prompt = app.get(self).prompt_ctrl.clone().expect("prompt");
-            let button = |label: &str, embed: bool| {
-                let e = entity.clone();
-                let ctrl = prompt.clone();
-                let listener = if snap.inference_busy || !snap.model_ready[usize::from(embed)] { None } else {
-                    Some(Listener::new(move |app: &mut App| {
-                        let text = ctrl.text_value(app).to_owned();
-                        crate::state::run_local_inference(app, e.clone(), text, embed);
-                    }))
-                };
-                OutlinedButton::new(listener, Some(Text::new(label.to_owned()))).into_widget()
-            };
-            let mut controls = Vec::new();
-            for (embed, label) in [(true, "Embedding model"), (false, "Chat model")] {
+            let scheme = Theme::of(app, context).color_scheme.clone();
+            let muted = scheme.on_surface_variant();
+
+            let mut model_rows: Vec<WidgetRef> = Vec::new();
+            for (position, (embed, title, subtitle)) in [
+                (false, "Chat model", "Generates text responses on this device."),
+                (
+                    true,
+                    "Embedding model",
+                    "Turns text into vector embeddings on this device.",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let index = usize::from(embed);
-                controls.push(Text::new(format!("{label}: {}", snap.model_status[index])).into_widget());
-                if !snap.model_ready[index] && !snap.model_preparing[index] {
+                let ready = snap.model_ready[index];
+                let preparing = snap.model_preparing[index];
+                let accent = adaptive_accent(
+                    if ready {
+                        STATUS_GREEN
+                    } else if preparing {
+                        ACCENT_CYAN
+                    } else {
+                        STATUS_AMBER
+                    },
+                    &scheme,
+                );
+                let status_line = snap.model_status[index].trim().to_owned();
+                let trailing: WidgetRef = if ready {
+                    status_badge("Ready", STATUS_GREEN)
+                } else if preparing {
+                    status_badge("Preparing", ACCENT_CYAN)
+                } else {
                     let e = entity.clone();
-                    controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
-                        crate::state::download_model(app, e.clone(), embed);
-                    })), Some(Text::new(format!("Retry {label}")))).into_widget());
+                    TextButton::new(
+                        Some(Listener::new(move |app: &mut App| {
+                            crate::state::download_model(app, e.clone(), embed);
+                        })),
+                        Some(Text::new("Retry")),
+                    )
+                    .into_widget()
+                };
+                model_rows.push(
+                    ListTile::new()
+                        .leading(
+                            Icon::new(Some(if embed { Icons::memory() } else { Icons::bolt() }))
+                                .color(accent),
+                        )
+                        .title(Text::new(title))
+                        .subtitle(Text::new(if status_line.is_empty() {
+                            subtitle.to_owned()
+                        } else {
+                            status_line
+                        }))
+                        .trailing(trailing)
+                        .into_widget(),
+                );
+                if position == 0 {
+                    model_rows.push(Divider::new().into_widget());
                 }
             }
-            controls.extend([
-                TextField::new().controller(prompt.erase()).decoration(Some(InputDecoration::new().label_text("Input text"))).into_widget(),
-                Wrap::new().children([button("Generate text", false), button("Embed text", true)]).into_widget(),
-                Text::new(snap.inference_result.clone()).into_widget(),
-            ]);
-            let e = entity.clone();
-            controls.push(OutlinedButton::new(Some(Listener::new(move |app: &mut App| {
-                app.update(&e, |s, cx| { s.show_inference = false; cx.notify(); });
-            })), Some(Text::new("Back"))).into_widget());
-            return page_scroll(section_card_icon(Icons::memory(), ACCENT_CYAN, "Local inference", None,
-                Column::new().spacing(10.0).children(controls).into_widget()));
+
+            let generate_button = {
+                let e = entity.clone();
+                let ctrl = prompt.clone();
+                let listener = if snap.inference_busy || !snap.model_ready[0] {
+                    None
+                } else {
+                    Some(Listener::new(move |app: &mut App| {
+                        let text = ctrl.text_value(app).trim().to_owned();
+                        if text.is_empty() {
+                            show_snack(app, context, "Enter a prompt first");
+                            return;
+                        }
+                        crate::state::run_local_inference(app, e.clone(), text, false);
+                    }))
+                };
+                FilledButton::new(listener, Some(Text::new("Generate text"))).into_widget()
+            };
+
+            let embed_button = {
+                let e = entity.clone();
+                let ctrl = prompt.clone();
+                let listener = if snap.inference_busy || !snap.model_ready[1] {
+                    None
+                } else {
+                    Some(Listener::new(move |app: &mut App| {
+                        let text = ctrl.text_value(app).trim().to_owned();
+                        if text.is_empty() {
+                            show_snack(app, context, "Enter text to embed first");
+                            return;
+                        }
+                        crate::state::run_local_inference(app, e.clone(), text, true);
+                    }))
+                };
+                OutlinedButton::new(listener, Some(Text::new("Embed text"))).into_widget()
+            };
+
+            let any_preparing = snap.model_preparing[0] || snap.model_preparing[1];
+            let mut controls: Vec<WidgetRef> = vec![
+                Text::new(
+                    "Run chat and embedding requests privately on this device. Nothing leaves the device while a request runs.",
+                )
+                .style(TextStyle::new().font_size(12.5).color(muted))
+                .into_widget(),
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .children(model_rows)
+                    .into_widget(),
+            ];
+            if any_preparing {
+                controls.push(LinearProgressIndicator::new().into_widget());
+            }
+            controls.push(
+                TextField::new()
+                    .controller(prompt.erase())
+                    .max_lines(Some(4))
+                    .decoration(Some(
+                        InputDecoration::new()
+                            .label_text("Prompt or text")
+                            .hint_text("Ask a question or paste text to embed")
+                            .border(OutlineInputBorder::new()),
+                    ))
+                    .into_widget(),
+            );
+            controls.push(
+                Wrap::new()
+                    .spacing(10.0)
+                    .run_spacing(10.0)
+                    .children([generate_button, embed_button])
+                    .into_widget(),
+            );
+            if snap.inference_busy {
+                controls.push(LinearProgressIndicator::new().into_widget());
+            }
+            if !snap.inference_result.trim().is_empty() {
+                controls.push(
+                    Container::new()
+                        .padding(EdgeInsets::all(14.0))
+                        .decoration(
+                            BoxDecoration::new()
+                                .color(scheme.surface_container_high())
+                                .border_radius(BorderRadius::circular(12.0))
+                                .border(Border::all(
+                                    scheme.outline_variant(),
+                                    1.0,
+                                    BorderStyle::Solid,
+                                    0.0,
+                                )),
+                        )
+                        .child(
+                            Column::new()
+                                .cross_axis_alignment(CrossAxisAlignment::Start)
+                                .spacing(6.0)
+                                .children([
+                                    Text::new("Output")
+                                        .style(
+                                            TextStyle::new()
+                                                .font_size(11.0)
+                                                .font_weight(FontWeight::W600)
+                                                .color(muted),
+                                        )
+                                        .into_widget(),
+                                    Text::new(snap.inference_result.clone())
+                                        .style(
+                                            TextStyle::new()
+                                                .font_size(13.0)
+                                                .font_family("monospace"),
+                                        )
+                                        .into_widget(),
+                                ]),
+                        )
+                        .into_widget(),
+                );
+            }
+            return page_scroll(section_card_icon(
+                Icons::memory(),
+                ACCENT_CYAN,
+                "Local Inference",
+                Some("Private on-device execution"),
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .spacing(12.0)
+                    .children(controls)
+                    .into_widget(),
+            ));
         }
         let url_ctrl = app.get(self).remote_url_ctrl.clone().expect("url");
         let peers_ctrl = app.get(self).peers_ctrl.clone().expect("peers");
         let region_ctrl = app.get(self).region_ctrl.clone().expect("region");
 
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let error_color = adaptive_accent(STATUS_RED, &scheme);
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
         let is_embedded = snap.settings.backend_mode == BackendMode::Embedded;
         let can_embed = embedded_p2p_supported();
 
         let mut backend_segments = vec![
             ButtonSegment::new(0usize)
                 .icon(Icon::new(Some(Icons::hub())))
-                .label(Text::new(if can_embed {
-                    "Embedded P2P"
-                } else {
-                    "Embedded (Needs browser-p2p)"
-                }))
+                .label(Text::new("Embedded P2P"))
                 .enabled(can_embed),
             ButtonSegment::new(1usize)
                 .icon(Icon::new(Some(Icons::cloud_queue())))
@@ -205,8 +360,9 @@ impl State for SettingsScreenState {
                                 .border(OutlineInputBorder::new()),
                         ))
                         .into_widget(),
-                    Row::new()
+                    Wrap::new()
                         .spacing(8.0)
+                        .run_spacing(8.0)
                         .children([
                             FilledButton::new(
                                 Some(Listener::new({
@@ -271,7 +427,7 @@ impl State for SettingsScreenState {
                 .spacing(12.0)
                 .children([
                     ListTile::new()
-                        .leading(Icon::new(Some(Icons::bolt())).color(ACCENT_CYAN))
+                        .leading(Icon::new(Some(Icons::bolt())).color(cyan))
                         .title(Text::new("Auto-start P2P node on launch"))
                         .subtitle(Text::new("Connect to Iroh relay and bootstrap mesh automatically"))
                         .trailing(
@@ -344,6 +500,7 @@ impl State for SettingsScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(6.0)
                                 .children([
                                     Icon::new(Some(Icons::lock())).size(16.0).into_widget(),
@@ -425,7 +582,11 @@ impl State for SettingsScreenState {
                         })),
                         Some(
                             Text::new("Reset Wallet & Node")
-                                .style(TextStyle::new().color(STATUS_RED).font_weight(FontWeight::W600)),
+                                .style(
+                                    TextStyle::new()
+                                        .color(error_color)
+                                        .font_weight(FontWeight::W600),
+                                ),
                         ),
                     )
                     .into_widget(),
@@ -518,7 +679,11 @@ impl State for SettingsScreenState {
                 snap.settings.manual_peers.join(", ")
             }
         ))
-        .style(TextStyle::new().font_size(12.0).color(TEXT_MUTED))
+        .style(
+            TextStyle::new()
+                .font_size(12.0)
+                .color(Theme::of(app, context).color_scheme.on_surface_variant()),
+        )
         .into_widget();
 
         let mut sections = vec![backend_section, appearance_section, edge_ai_section];

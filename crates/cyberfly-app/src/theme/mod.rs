@@ -9,7 +9,7 @@ use waft::{
 };
 use waft_foundation::Listener;
 use waft_material::{
-    Card, CardThemeData, ColorScheme, FloatingActionButtonThemeData, Icons, OutlinedButton,
+    CardThemeData, ColorScheme, FloatingActionButtonThemeData, Icons, OutlinedButton,
     ScaffoldMessenger, SnackBar, TextTheme, Theme, ThemeData, ThemeMode,
 };
 use waft_painting::{
@@ -18,8 +18,9 @@ use waft_painting::{
 use waft_rendering::{CustomPainter, MainAxisSize};
 use waft_services::{Clipboard, ClipboardData};
 use waft_widgets::{
-    BuildContext, Center, Column, Container, CrossAxisAlignment, CustomPaint, Expanded, Icon,
-    IconData, MainAxisAlignment, Padding, Row, SizedBox, StatelessWidget, Text, WidgetRef, Wrap,
+    AnyBoxConstraints, BuildContext, Center, Column, Container, CrossAxisAlignment, CustomPaint,
+    Expanded, Icon, IconData, LayoutBuilder, MainAxisAlignment, Padding, Row, SizedBox,
+    StatelessWidget, Text, WidgetRef, Wrap,
 };
 
 pub const BG_OBSIDIAN: Color = Color::new(0xFF070B14);
@@ -36,6 +37,28 @@ pub const BORDER_SUBTLE: Color = Color::new(0xFF23304C);
 pub fn with_alpha(color: Color, alpha: i32) -> Color {
     let ch = |c: f64| (c * 255.0).round().clamp(0.0, 255.0) as i32;
     Color::from_argb(alpha, ch(color.r), ch(color.g), ch(color.b))
+}
+
+/// Keeps brand accents legible when they land on a light surface.
+pub fn adaptive_accent(color: Color, scheme: &ColorScheme) -> Color {
+    if scheme.brightness() == Brightness::Dark {
+        return color;
+    }
+    if color == ACCENT_CYAN {
+        Color::new(0xFF0E7490)
+    } else if color == ACCENT_INDIGO {
+        Color::new(0xFF4338CA)
+    } else if color == STATUS_GREEN {
+        Color::new(0xFF047857)
+    } else if color == STATUS_AMBER {
+        Color::new(0xFFB45309)
+    } else if color == STATUS_RED {
+        Color::new(0xFFDC2626)
+    } else if color == TEXT_MUTED {
+        scheme.on_surface_variant()
+    } else {
+        color
+    }
 }
 
 fn rounded_border(radius: f64) -> RoundedRectangleBorder {
@@ -172,7 +195,138 @@ pub fn copy_with_snack(app: &mut App, context: BuildContext, value: &str, label:
     show_snack(app, context, format!("Copied {label} to clipboard"));
 }
 
-/// Cyber-gradient hero card with soft cyan ambient shadow for top focal modules.
+/// Gradient hero card with soft ambient shadow for top focal modules.
+#[derive(Debug, Clone)]
+struct HeroCardWidget {
+    icon: IconData,
+    title: String,
+    subtitle: Option<String>,
+    badge: Option<WidgetRef>,
+    content: WidgetRef,
+}
+
+impl StatelessWidget for HeroCardWidget {
+    fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == Brightness::Dark;
+        let accent = adaptive_accent(ACCENT_CYAN, &scheme);
+        let (gradient, title_color, subtitle_color, border_color, shadow_color) = if dark {
+            (
+                vec![
+                    Color::new(0xFF0C1A35),
+                    Color::new(0xFF112246),
+                    Color::new(0xFF1B1740),
+                ],
+                Color::new(0xFFF8FAFC),
+                Color::new(0xFFCBD5E1),
+                with_alpha(ACCENT_CYAN, 100),
+                with_alpha(ACCENT_CYAN, 40),
+            )
+        } else {
+            (
+                vec![
+                    Color::new(0xFFE0F2FE),
+                    Color::new(0xFFEEF2FF),
+                    Color::new(0xFFFAF5FF),
+                ],
+                scheme.on_surface(),
+                scheme.on_surface_variant(),
+                with_alpha(Color::new(0xFF0284C7), 70),
+                with_alpha(Color::new(0xFF0F172A), 22),
+            )
+        };
+
+        let mut header_left = vec![
+            Text::new(&self.title)
+                .style(
+                    TextStyle::new()
+                        .font_size(20.0)
+                        .font_weight(FontWeight::W700)
+                        .color(title_color),
+                )
+                .into_widget(),
+        ];
+        if let Some(sub) = &self.subtitle {
+            header_left.push(
+                Text::new(sub)
+                    .style(TextStyle::new().font_size(12.5).color(subtitle_color))
+                    .into_widget(),
+            );
+        }
+
+        let mut top_row_children = vec![
+            Expanded::new(
+                Row::new()
+                    .spacing(12.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .children([
+                        Container::new()
+                            .padding(EdgeInsets::all(10.0))
+                            .decoration(
+                                BoxDecoration::new()
+                                    .color(with_alpha(accent, 38))
+                                    .border_radius(BorderRadius::circular(12.0))
+                                    .border(Border::all(
+                                        with_alpha(accent, 120),
+                                        1.0,
+                                        BorderStyle::Solid,
+                                        0.0,
+                                    )),
+                            )
+                            .child(Icon::new(Some(self.icon.clone())).size(22.0).color(accent))
+                            .into_widget(),
+                        Expanded::new(
+                            Column::new()
+                                .cross_axis_alignment(CrossAxisAlignment::Start)
+                                .spacing(3.0)
+                                .children(header_left),
+                        )
+                        .into_widget(),
+                    ]),
+            )
+            .into_widget(),
+        ];
+        if let Some(b) = &self.badge {
+            top_row_children.push(b.clone());
+        }
+
+        Container::new()
+            .padding(EdgeInsets::all(20.0))
+            .decoration(
+                BoxDecoration::new()
+                    .gradient(
+                        LinearGradient::new(gradient)
+                            .begin(Alignment::TOP_LEFT)
+                            .end(Alignment::BOTTOM_RIGHT),
+                    )
+                    .border_radius(BorderRadius::circular(20.0))
+                    .border(Border::all(border_color, 1.0, BorderStyle::Solid, 0.0))
+                    .box_shadow(vec![BoxShadow::new(
+                        shadow_color,
+                        Offset::new(0.0, 10.0),
+                        26.0,
+                        0.0,
+                        BlurStyle::Normal,
+                    )]),
+            )
+            .child(
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .spacing(16.0)
+                    .children([
+                        Row::new()
+                            .main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .spacing(10.0)
+                            .children(top_row_children)
+                            .into_widget(),
+                        self.content.clone(),
+                    ]),
+            )
+            .into_widget()
+    }
+}
+
 pub fn hero_card(
     icon: IconData,
     title: &str,
@@ -180,107 +334,14 @@ pub fn hero_card(
     badge: Option<WidgetRef>,
     content: WidgetRef,
 ) -> WidgetRef {
-    let mut header_left = vec![
-        Text::new(title)
-            .style(
-                TextStyle::new()
-                    .font_size(20.0)
-                    .font_weight(FontWeight::W700)
-                    .color(Color::new(0xFFF8FAFC)),
-            )
-            .into_widget(),
-    ];
-    if let Some(sub) = subtitle {
-        header_left.push(
-            Text::new(sub)
-                .style(
-                    TextStyle::new()
-                        .font_size(12.5)
-                        .color(Color::new(0xFFCBD5E1)),
-                )
-                .into_widget(),
-        );
+    HeroCardWidget {
+        icon,
+        title: title.to_owned(),
+        subtitle: subtitle.map(str::to_owned),
+        badge,
+        content,
     }
-
-    let mut top_row_children = vec![
-        Expanded::new(
-            Row::new()
-                .spacing(12.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children([
-                    Container::new()
-                        .padding(EdgeInsets::all(10.0))
-                        .decoration(
-                            BoxDecoration::new()
-                                .color(with_alpha(ACCENT_CYAN, 38))
-                                .border_radius(BorderRadius::circular(12.0))
-                                .border(Border::all(
-                                    with_alpha(ACCENT_CYAN, 120),
-                                    1.0,
-                                    BorderStyle::Solid,
-                                    0.0,
-                                )),
-                        )
-                        .child(Icon::new(Some(icon)).size(22.0).color(ACCENT_CYAN))
-                        .into_widget(),
-                    Expanded::new(
-                        Column::new()
-                            .cross_axis_alignment(CrossAxisAlignment::Start)
-                            .spacing(3.0)
-                            .children(header_left),
-                    )
-                    .into_widget(),
-                ]),
-        )
-        .into_widget(),
-    ];
-    if let Some(b) = badge {
-        top_row_children.push(b);
-    }
-
-    Container::new()
-        .padding(EdgeInsets::all(20.0))
-        .decoration(
-            BoxDecoration::new()
-                .gradient(
-                    LinearGradient::new(vec![
-                        Color::new(0xFF0C1A35),
-                        Color::new(0xFF112246),
-                        Color::new(0xFF1B1740),
-                    ])
-                    .begin(Alignment::TOP_LEFT)
-                    .end(Alignment::BOTTOM_RIGHT),
-                )
-                .border_radius(BorderRadius::circular(20.0))
-                .border(Border::all(
-                    with_alpha(ACCENT_CYAN, 100),
-                    1.0,
-                    BorderStyle::Solid,
-                    0.0,
-                ))
-                .box_shadow(vec![BoxShadow::new(
-                    with_alpha(ACCENT_CYAN, 40),
-                    Offset::new(0.0, 10.0),
-                    28.0,
-                    0.0,
-                    BlurStyle::Normal,
-                )]),
-        )
-        .child(
-            Column::new()
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .spacing(16.0)
-                .children([
-                    Row::new()
-                        .main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .spacing(10.0)
-                        .children(top_row_children)
-                        .into_widget(),
-                    content,
-                ]),
-        )
-        .into_widget()
+    .into_widget()
 }
 
 pub fn section_card(title: &str, subtitle: Option<&str>, content: WidgetRef) -> WidgetRef {
@@ -297,6 +358,119 @@ pub fn section_card_icon(
     section_card_styled(Some(icon), accent, title, subtitle, content)
 }
 
+#[derive(Debug, Clone)]
+struct SectionCardWidget {
+    icon: Option<IconData>,
+    accent: Color,
+    title: String,
+    subtitle: Option<String>,
+    content: WidgetRef,
+}
+
+impl StatelessWidget for SectionCardWidget {
+    fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == Brightness::Dark;
+        let accent = adaptive_accent(self.accent, &scheme);
+        let title_color = scheme.on_surface();
+        let muted = scheme.on_surface_variant();
+
+        let mut title_stack = vec![
+            Text::new(&self.title)
+                .style(
+                    TextStyle::new()
+                        .font_size(16.0)
+                        .font_weight(FontWeight::W600)
+                        .color(title_color),
+                )
+                .into_widget(),
+        ];
+        if let Some(sub) = &self.subtitle {
+            title_stack.push(
+                Text::new(sub)
+                    .style(TextStyle::new().font_size(12.5).color(muted))
+                    .into_widget(),
+            );
+        }
+
+        let header: WidgetRef = if let Some(ic) = self.icon.clone() {
+            Row::new()
+                .spacing(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children([
+                    Container::new()
+                        .padding(EdgeInsets::all(8.0))
+                        .decoration(
+                            BoxDecoration::new()
+                                .color(with_alpha(accent, 34))
+                                .border_radius(BorderRadius::circular(10.0))
+                                .border(Border::all(
+                                    with_alpha(accent, 90),
+                                    1.0,
+                                    BorderStyle::Solid,
+                                    0.0,
+                                )),
+                        )
+                        .child(Icon::new(Some(ic)).size(18.0).color(accent))
+                        .into_widget(),
+                    Expanded::new(
+                        Column::new()
+                            .cross_axis_alignment(CrossAxisAlignment::Start)
+                            .spacing(2.0)
+                            .children(title_stack),
+                    )
+                    .into_widget(),
+                ])
+                .into_widget()
+        } else {
+            Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .spacing(4.0)
+                .children(title_stack)
+                .into_widget()
+        };
+
+        let surface = if dark {
+            scheme.surface_container_low()
+        } else {
+            Color::new(0xFFFFFFFF)
+        };
+        let shadow = if dark {
+            with_alpha(Color::new(0xFF000000), 64)
+        } else {
+            with_alpha(Color::new(0xFF0F172A), 14)
+        };
+
+        Container::new()
+            .padding(EdgeInsets::all(18.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(surface)
+                    .border_radius(BorderRadius::circular(18.0))
+                    .border(Border::all(
+                        scheme.outline_variant(),
+                        1.0,
+                        BorderStyle::Solid,
+                        0.0,
+                    ))
+                    .box_shadow(vec![BoxShadow::new(
+                        shadow,
+                        Offset::new(0.0, 4.0),
+                        16.0,
+                        0.0,
+                        BlurStyle::Normal,
+                    )]),
+            )
+            .child(
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .spacing(14.0)
+                    .children([header, self.content.clone()]),
+            )
+            .into_widget()
+    }
+}
+
 fn section_card_styled(
     icon: Option<IconData>,
     accent: Color,
@@ -304,113 +478,74 @@ fn section_card_styled(
     subtitle: Option<&str>,
     content: WidgetRef,
 ) -> WidgetRef {
-    let mut title_stack = vec![
-        Text::new(title)
-            .style(
-                TextStyle::new()
-                    .font_size(16.0)
-                    .font_weight(FontWeight::W600),
-            )
-            .into_widget(),
-    ];
-    if let Some(sub) = subtitle {
-        title_stack.push(
-            Text::new(sub)
-                .style(TextStyle::new().font_size(12.0).color(TEXT_MUTED))
-                .into_widget(),
-        );
+    SectionCardWidget {
+        icon,
+        accent,
+        title: title.to_owned(),
+        subtitle: subtitle.map(str::to_owned),
+        content,
     }
+    .into_widget()
+}
 
-    let header: WidgetRef = if let Some(ic) = icon {
-        Row::new()
-            .spacing(10.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .children([
-                Container::new()
-                    .padding(EdgeInsets::all(8.0))
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(with_alpha(accent, 34))
-                            .border_radius(BorderRadius::circular(10.0))
-                            .border(Border::all(
-                                with_alpha(accent, 90),
-                                1.0,
-                                BorderStyle::Solid,
-                                0.0,
-                            )),
-                    )
-                    .child(Icon::new(Some(ic)).size(18.0).color(accent))
-                    .into_widget(),
-                Expanded::new(
-                    Column::new()
-                        .cross_axis_alignment(CrossAxisAlignment::Start)
-                        .spacing(2.0)
-                        .children(title_stack),
-                )
-                .into_widget(),
-            ])
-            .into_widget()
-    } else {
-        Column::new()
-            .cross_axis_alignment(CrossAxisAlignment::Start)
-            .spacing(4.0)
-            .children(title_stack)
-            .into_widget()
-    };
+#[derive(Debug, Clone)]
+struct StatusBadgeWidget {
+    label: String,
+    color: Color,
+}
 
-    Card::outlined()
-        .elevation(1.0)
-        .child(
-            Padding::new(EdgeInsets::all(18.0)).child(
-                Column::new()
-                    .cross_axis_alignment(CrossAxisAlignment::Start)
-                    .spacing(14.0)
-                    .children([header, content]),
-            ),
-        )
-        .into_widget()
+impl StatelessWidget for StatusBadgeWidget {
+    fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let color = adaptive_accent(self.color, &scheme);
+        Container::new()
+            .padding(EdgeInsets::symmetric(10.0, 5.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(with_alpha(color, 36))
+                    .border_radius(BorderRadius::circular(999.0))
+                    .border(Border::all(
+                        with_alpha(color, 180),
+                        1.0,
+                        BorderStyle::Solid,
+                        0.0,
+                    )),
+            )
+            .child(
+                Row::new()
+                    .main_axis_size(MainAxisSize::Min)
+                    .spacing(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .children([
+                        Container::new()
+                            .width(7.0)
+                            .height(7.0)
+                            .decoration(
+                                BoxDecoration::new()
+                                    .color(color)
+                                    .border_radius(BorderRadius::circular(999.0)),
+                            )
+                            .into_widget(),
+                        Text::new(&self.label)
+                            .style(
+                                TextStyle::new()
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::W600)
+                                    .color(color),
+                            )
+                            .into_widget(),
+                    ]),
+            )
+            .into_widget()
+    }
 }
 
 pub fn status_badge(label: &str, color: Color) -> WidgetRef {
-    Container::new()
-        .padding(EdgeInsets::symmetric(10.0, 5.0))
-        .decoration(
-            BoxDecoration::new()
-                .color(with_alpha(color, 36))
-                .border_radius(BorderRadius::circular(999.0))
-                .border(Border::all(
-                    with_alpha(color, 180),
-                    1.0,
-                    BorderStyle::Solid,
-                    0.0,
-                )),
-        )
-        .child(
-            Row::new()
-                .main_axis_size(MainAxisSize::Min)
-                .spacing(6.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .children([
-                    Container::new()
-                        .width(7.0)
-                        .height(7.0)
-                        .decoration(
-                            BoxDecoration::new()
-                                .color(color)
-                                .border_radius(BorderRadius::circular(999.0)),
-                        )
-                        .into_widget(),
-                    Text::new(label)
-                        .style(
-                            TextStyle::new()
-                                .font_size(12.0)
-                                .font_weight(FontWeight::W600)
-                                .color(color),
-                        )
-                        .into_widget(),
-                ]),
-        )
-        .into_widget()
+    StatusBadgeWidget {
+        label: label.to_owned(),
+        color,
+    }
+    .into_widget()
 }
 
 /// Theme-reactive telemetry metric tile.
@@ -423,18 +558,24 @@ struct MetricTileWidget {
 
 impl StatelessWidget for MetricTileWidget {
     fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
-        let scheme = &Theme::of(app, context).color_scheme;
-        let bg = scheme.surface_container();
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == Brightness::Dark;
+        let accent = adaptive_accent(self.accent, &scheme);
+        let bg = if dark {
+            scheme.surface_container_high()
+        } else {
+            Color::new(0xFFFFFFFF)
+        };
         let muted = scheme.on_surface_variant();
 
         Container::new()
-            .padding(EdgeInsets::all(14.0))
+            .padding(EdgeInsets::all(13.0))
             .decoration(
                 BoxDecoration::new()
                     .color(bg)
                     .border_radius(BorderRadius::circular(14.0))
                     .border(Border::all(
-                        with_alpha(self.accent, 75),
+                        with_alpha(accent, if dark { 72 } else { 46 }),
                         1.0,
                         BorderStyle::Solid,
                         0.0,
@@ -450,11 +591,12 @@ impl StatelessWidget for MetricTileWidget {
                             .height(3.0)
                             .decoration(
                                 BoxDecoration::new()
-                                    .color(self.accent)
+                                    .color(accent)
                                     .border_radius(BorderRadius::circular(999.0)),
                             )
                             .into_widget(),
                         Text::new(&self.label)
+                            .max_lines(1)
                             .style(
                                 TextStyle::new()
                                     .font_size(11.0)
@@ -463,11 +605,12 @@ impl StatelessWidget for MetricTileWidget {
                             )
                             .into_widget(),
                         Text::new(&self.value)
+                            .max_lines(2)
                             .style(
                                 TextStyle::new()
                                     .font_size(18.0)
                                     .font_weight(FontWeight::W700)
-                                    .color(self.accent),
+                                    .color(accent),
                             )
                             .into_widget(),
                     ]),
@@ -639,28 +782,48 @@ impl StatelessWidget for CopyableRow {
 }
 
 pub fn metric_grid(items: Vec<(&str, String, Color)>) -> WidgetRef {
-    Wrap::new()
-        .spacing(10.0)
-        .run_spacing(10.0)
-        .children(
-            items
-                .into_iter()
-                .map(|(label, val, color)| {
-                    SizedBox::new()
-                        .width(158.0)
-                        .child(metric_tile(label, &val, color))
-                        .into_widget()
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_widget()
+    let owned: Vec<(String, String, Color)> = items
+        .into_iter()
+        .map(|(label, val, color)| (label.to_owned(), val, color))
+        .collect();
+    LayoutBuilder::new(move |_app, _context, constraints: AnyBoxConstraints| {
+        let available = constraints.max_width;
+        let width = if available.is_finite() && available > 0.0 {
+            available
+        } else {
+            720.0
+        };
+        let gap = 10.0;
+        let columns = (((width + gap) / (150.0 + gap)).floor() as i32).clamp(1, 4) as usize;
+        let tile_width =
+            ((width - gap * (columns as f64 - 1.0)) / columns as f64).clamp(112.0, 360.0);
+        Wrap::new()
+            .spacing(gap)
+            .run_spacing(gap)
+            .children(
+                owned
+                    .iter()
+                    .map(|(label, val, color)| {
+                        SizedBox::new()
+                            .width(tile_width)
+                            .child(metric_tile(label, val, *color))
+                            .into_widget()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into_widget()
+    })
+    .into_widget()
 }
 
 pub fn short_id(raw: &str) -> String {
-    if raw.len() <= 20 {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 20 {
         return raw.to_owned();
     }
-    format!("{}...{}", &raw[..10], &raw[raw.len() - 8..])
+    let prefix: String = chars[..10].iter().collect();
+    let suffix: String = chars[chars.len() - 8..].iter().collect();
+    format!("{prefix}...{suffix}")
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -689,7 +852,14 @@ pub struct TransportRingGauge {
 }
 
 impl StatelessWidget for TransportRingGauge {
-    fn build(&self, _app: &mut App, _context: BuildContext) -> WidgetRef {
+    fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == Brightness::Dark;
+        let muted = scheme.on_surface_variant();
+        let green = adaptive_accent(STATUS_GREEN, &scheme);
+        let amber = adaptive_accent(STATUS_AMBER, &scheme);
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
+
         let total = self.direct + self.relay;
         let center_num = if !self.is_online {
             "OFF".to_owned()
@@ -715,30 +885,46 @@ impl StatelessWidget for TransportRingGauge {
                         direct: self.direct,
                         relay: self.relay,
                         is_online: self.is_online,
+                        track_color: with_alpha(muted, if dark { 48 } else { 54 }),
+                        direct_color: green,
+                        relay_color: amber,
+                        idle_color: cyan,
                     })
                     .into_widget(),
-                Column::new()
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Start)
-                    .spacing(3.0)
-                    .children([
-                        Text::new(format!("{center_num} Active Paths"))
-                            .style(TextStyle::new().font_size(14.0).font_weight(FontWeight::W700))
+                Expanded::new(
+                    Column::new()
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .spacing(3.0)
+                        .children([
+                            Text::new(format!("{center_num} Active Paths"))
+                                .style(
+                                    TextStyle::new()
+                                        .font_size(14.0)
+                                        .font_weight(FontWeight::W700)
+                                        .color(scheme.on_surface()),
+                                )
+                                .into_widget(),
+                            Text::new(sub_lbl)
+                                .style(TextStyle::new().font_size(12.0).color(
+                                    if !self.is_online {
+                                        muted
+                                    } else if self.direct > 0 {
+                                        green
+                                    } else {
+                                        cyan
+                                    },
+                                ))
+                                .into_widget(),
+                            Text::new(format!(
+                                "{} Direct  •  {} Relay",
+                                self.direct, self.relay
+                            ))
+                            .style(TextStyle::new().font_size(11.0).color(muted))
                             .into_widget(),
-                        Text::new(sub_lbl)
-                            .style(TextStyle::new().font_size(12.0).color(if !self.is_online {
-                                TEXT_MUTED
-                            } else if self.direct > 0 {
-                                STATUS_GREEN
-                            } else {
-                                ACCENT_CYAN
-                            }))
-                            .into_widget(),
-                        Text::new(format!("{} Direct  •  {} Relay", self.direct, self.relay))
-                            .style(TextStyle::new().font_size(11.0).color(TEXT_MUTED))
-                            .into_widget(),
-                    ])
-                    .into_widget(),
+                        ]),
+                )
+                .into_widget(),
             ])
             .into_widget()
     }
@@ -748,6 +934,10 @@ struct TransportRingPainter {
     direct: usize,
     relay: usize,
     is_online: bool,
+    track_color: Color,
+    direct_color: Color,
+    relay_color: Color,
+    idle_color: Color,
 }
 
 fn ring_stroke(color: Color, width: f64) -> Paint {
@@ -768,7 +958,7 @@ impl CustomPainter for TransportRingPainter {
         let inset = stroke_w * 0.65;
         let arc_rect = Rect::from_ltwh(inset, inset, side - inset * 2.0, side - inset * 2.0);
 
-        let track_paint = ring_stroke(with_alpha(TEXT_MUTED, 46), stroke_w);
+        let track_paint = ring_stroke(self.track_color, stroke_w);
         draw_arc(canvas, arc_rect, 0.0, PI * 2.0, false, &track_paint);
 
         if !self.is_online {
@@ -778,20 +968,20 @@ impl CustomPainter for TransportRingPainter {
         let total = self.direct + self.relay;
         let start = -PI * 0.5;
         if total == 0 {
-            let idle_paint = ring_stroke(with_alpha(ACCENT_CYAN, 160), stroke_w);
+            let idle_paint = ring_stroke(with_alpha(self.idle_color, 170), stroke_w);
             draw_arc(canvas, arc_rect, start, PI * 0.65, false, &idle_paint);
             return;
         }
 
         let direct_sweep = (self.direct as f64 / total as f64) * PI * 2.0;
         if direct_sweep > 0.0 {
-            let direct_paint = ring_stroke(STATUS_GREEN, stroke_w);
+            let direct_paint = ring_stroke(self.direct_color, stroke_w);
             draw_arc(canvas, arc_rect, start, direct_sweep, false, &direct_paint);
         }
 
         let relay_sweep = (self.relay as f64 / total as f64) * PI * 2.0;
         if relay_sweep > 0.0 {
-            let relay_paint = ring_stroke(STATUS_AMBER, stroke_w);
+            let relay_paint = ring_stroke(self.relay_color, stroke_w);
             draw_arc(
                 canvas,
                 arc_rect,
@@ -807,7 +997,15 @@ impl CustomPainter for TransportRingPainter {
         old_delegate
             .as_any()
             .downcast_ref::<TransportRingPainter>()
-            .map(|p| p.direct != self.direct || p.relay != self.relay || p.is_online != self.is_online)
+            .map(|p| {
+                p.direct != self.direct
+                    || p.relay != self.relay
+                    || p.is_online != self.is_online
+                    || p.track_color != self.track_color
+                    || p.direct_color != self.direct_color
+                    || p.relay_color != self.relay_color
+                    || p.idle_color != self.idle_color
+            })
             .unwrap_or(true)
     }
 

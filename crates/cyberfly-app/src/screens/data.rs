@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use waft::{
     App, Border, BorderRadius, BorderStyle, BoxDecoration, EdgeInsets, Entity, FontWeight,
-    IntoWidget, TextEditingControllerLeaf, TextStyle,
+    IntoWidget, TextEditingControllerLeaf, TextOverflow, TextStyle,
 };
 use waft_foundation::{Handle, Listener, Ref};
 use waft_material::{
@@ -10,8 +10,8 @@ use waft_material::{
     OutlinedButton, TextField, Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, Container, CrossAxisAlignment, Icon, MainAxisAlignment, Row, State,
-    StateData, StatefulWidget, Text, TextEditingController, WidgetRef, Wrap, state_accessors,
+    BuildContext, Column, Container, CrossAxisAlignment, Expanded, Icon, Row, State, StateData,
+    StatefulWidget, Text, TextEditingController, WidgetRef, Wrap, state_accessors,
 };
 
 use crate::screens::page_scroll;
@@ -127,8 +127,9 @@ impl State for DataScreenState {
                                 .border(OutlineInputBorder::new()),
                         ))
                         .into_widget(),
-                    Row::new()
+                    Wrap::new()
                         .spacing(10.0)
+                        .run_spacing(10.0)
                         .children([
                             FilledButton::new(
                                 Some(Listener::new(move |app| {
@@ -148,6 +149,7 @@ impl State for DataScreenState {
                                 })),
                                 Some(
                                     Row::new()
+                                        .main_axis_size(waft::MainAxisSize::Min)
                                         .spacing(6.0)
                                         .children([
                                             Icon::new(Some(Icons::sync())).size(16.0).into_widget(),
@@ -239,22 +241,31 @@ impl State for DataScreenState {
                                 .spacing(6.0)
                                 .children([
                                     Row::new()
-                                        .main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                                        .spacing(6.0)
+                                        .cross_axis_alignment(CrossAxisAlignment::Center)
                                         .children([
-                                            Row::new()
-                                                .spacing(8.0)
-                                                .children([
-                                                    status_badge(&entry.db_name, ACCENT_CYAN),
-                                                    Text::new(&entry.key)
-                                                        .style(
-                                                            TextStyle::new()
-                                                                .font_weight(FontWeight::W600),
+                                            Expanded::new(
+                                                Row::new()
+                                                    .spacing(8.0)
+                                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                                    .children([
+                                                        status_badge(&entry.db_name, ACCENT_CYAN),
+                                                        Expanded::new(
+                                                            Text::new(&entry.key)
+                                                                .max_lines(1)
+                                                                .overflow(TextOverflow::Ellipsis)
+                                                                .style(
+                                                                    TextStyle::new()
+                                                                        .font_weight(FontWeight::W600),
+                                                                ),
                                                         )
                                                         .into_widget(),
-                                                ])
-                                                .into_widget(),
+                                                    ]),
+                                            )
+                                            .into_widget(),
                                             Row::new()
-                                                .spacing(4.0)
+                                                .spacing(2.0)
+                                                .main_axis_size(waft::MainAxisSize::Min)
                                                 .children([
                                                     IconButton::new(
                                                         Some(Listener::new(move |app| {

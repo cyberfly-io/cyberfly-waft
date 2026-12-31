@@ -11,8 +11,8 @@ use waft_material::{
     Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, Container, CrossAxisAlignment, Icon, MainAxisAlignment, Row, State,
-    StateData, StatefulWidget, Text, TextEditingController, WidgetRef, Wrap, state_accessors,
+    BuildContext, Column, Container, CrossAxisAlignment, Expanded, Icon, Row, State, StateData,
+    StatefulWidget, Text, TextEditingController, WidgetRef, Wrap, state_accessors,
 };
 
 use crate::screens::page_scroll;
@@ -84,9 +84,10 @@ impl State for ConsoleScreenState {
             .into_widget()
         };
 
-        let controls = Row::new()
-            .main_axis_alignment(MainAxisAlignment::SpaceBetween)
-            .spacing(8.0)
+        let controls = Wrap::new()
+            .spacing(6.0)
+            .run_spacing(6.0)
+            .cross_axis_alignment(waft_widgets::WrapCrossAlignment::Center)
             .children([
                 Wrap::new()
                     .spacing(6.0)
@@ -100,7 +101,9 @@ impl State for ConsoleScreenState {
                     ])
                     .into_widget(),
                 Row::new()
+                    .main_axis_size(waft::MainAxisSize::Min)
                     .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
                     .children([
                         IconButton::new(
                             Some(Listener::new({
@@ -117,10 +120,15 @@ impl State for ConsoleScreenState {
                                 move |app| clear_logs_action(app, &e)
                             })),
                             Some(
-                                Row::new().spacing(4.0).children([
-                                    Icon::new(Some(Icons::delete())).size(16.0).into_widget(),
-                                    Text::new("Clear").into_widget(),
-                                ]),
+                                Row::new()
+                                    .main_axis_size(waft::MainAxisSize::Min)
+                                    .spacing(4.0)
+                                    .children([
+                                        Icon::new(Some(Icons::delete()))
+                                            .size(16.0)
+                                            .into_widget(),
+                                        Text::new("Clear").into_widget(),
+                                    ]),
                             ),
                         )
                         .into_widget(),
@@ -195,14 +203,16 @@ impl State for ConsoleScreenState {
                                                 .color(muted),
                                         )
                                         .into_widget(),
-                                    Text::new(&entry.message)
-                                        .max_lines(3)
-                                        .style(
-                                            TextStyle::new()
-                                                .font_family("monospace")
-                                                .font_size(12.0),
-                                        )
-                                        .into_widget(),
+                                    Expanded::new(
+                                        Text::new(&entry.message)
+                                            .max_lines(3)
+                                            .style(
+                                                TextStyle::new()
+                                                    .font_family("monospace")
+                                                    .font_size(12.0),
+                                            ),
+                                    )
+                                    .into_widget(),
                                 ]),
                         )
                         .into_widget()

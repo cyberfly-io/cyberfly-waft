@@ -10,13 +10,13 @@ pub mod wallet;
 use std::rc::Rc;
 
 use waft::{
-    App, BoxDecoration, EdgeInsets, Entity, FontWeight, IntoWidget, TextEditingControllerLeaf,
-    TextStyle,
+    App, Border, BorderRadius, BorderStyle, BoxDecoration, EdgeInsets, Entity, FontWeight,
+    IntoWidget, TextAlign, TextEditingControllerLeaf, TextStyle,
 };
 use waft_foundation::{Handle, Listener, Ref};
 use waft_material::{
     AlertDialog, FilledButton, InputDecoration, OutlineInputBorder, ShowDialog, TextButton,
-    TextField, WindowSizeClass,
+    TextField, Theme, WindowSizeClass,
 };
 use waft_widgets::{
     BuildContext, Builder, Center, Column, Container, CrossAxisAlignment, MediaQuery, Navigator,
@@ -25,18 +25,20 @@ use waft_widgets::{
 };
 
 use crate::state::{CyberflyAppState, verify_wallet_pin};
-use crate::theme::{QrCodeWidget, STATUS_RED, TEXT_MUTED, copy_with_snack};
+use crate::theme::{QrCodeWidget, STATUS_RED, adaptive_accent, copy_with_snack};
 
 pub fn page_scroll(child: WidgetRef) -> WidgetRef {
     Builder::new(move |app: &mut App, context: BuildContext| {
         let margin = WindowSizeClass::of(app, context).width.margin();
-        let avail = (MediaQuery::size_of(app, context).width() - margin * 2.0).clamp(280.0, 1080.0);
+        let window_w = MediaQuery::size_of(app, context).width();
+        let avail = (window_w - margin * 2.0).clamp(0.0, 1080.0);
+        let inner_width = if avail < 1.0 { 280.0 } else { avail };
         SingleChildScrollView::new()
             .child(
                 Center::new().child(
                     Container::new()
-                        .padding(EdgeInsets::all(margin))
-                        .child(SizedBox::new().width(avail).child(child.clone())),
+                        .padding(EdgeInsets::from_ltrb(margin, margin, margin, margin + 16.0))
+                        .child(SizedBox::new().width(inner_width).child(child.clone())),
                 ),
             )
             .into_widget()
@@ -54,7 +56,8 @@ pub fn show_qr_dialog(
     let title_s = title.into();
     let sub_s = subtitle.into();
     let payload_s = payload.into();
-    ShowDialog::new(Rc::new(move |_app, ctx| {
+    ShowDialog::new(Rc::new(move |app, ctx| {
+        let scheme = Theme::of(app, ctx).color_scheme.clone();
         let copy_val = payload_s.clone();
         AlertDialog::new()
             .title(Text::new(&title_s))
@@ -64,16 +67,37 @@ pub fn show_qr_dialog(
                     .spacing(12.0)
                     .children([
                         Text::new(&sub_s)
-                            .style(TextStyle::new().font_size(12.0).color(TEXT_MUTED))
+                            .text_align(TextAlign::Center)
+                            .style(
+                                TextStyle::new()
+                                    .font_size(12.0)
+                                    .color(scheme.on_surface_variant()),
+                            )
                             .into_widget(),
                         QrCodeWidget::new(payload_s.clone(), 200.0).into_widget(),
                         Container::new()
-                            .padding(EdgeInsets::all(8.0))
-                            .decoration(BoxDecoration::new())
+                            .padding(EdgeInsets::all(10.0))
+                            .decoration(
+                                BoxDecoration::new()
+                                    .color(scheme.surface_container_high())
+                                    .border_radius(BorderRadius::circular(10.0))
+                                    .border(Border::all(
+                                        scheme.outline_variant(),
+                                        1.0,
+                                        BorderStyle::Solid,
+                                        0.0,
+                                    )),
+                            )
                             .child(
                                 Text::new(&payload_s)
                                     .max_lines(4)
-                                    .style(TextStyle::new().font_size(11.0).font_family("monospace")),
+                                    .text_align(TextAlign::Center)
+                                    .style(
+                                        TextStyle::new()
+                                            .font_size(11.0)
+                                            .font_family("monospace")
+                                            .color(scheme.on_surface()),
+                                    ),
                             )
                             .into_widget(),
                     ]),
@@ -177,10 +201,16 @@ impl State for PinConfirmDialogState {
         let cfg = self.widget(app).clone();
         let ctrl = app.get(self).pin_ctrl.clone().expect("pin ctrl");
         let err = app.get(self).error_msg.clone();
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let error_color = adaptive_accent(STATUS_RED, &scheme);
 
         let mut children = vec![
             Text::new(&cfg.description)
-                .style(TextStyle::new().font_size(13.0).color(TEXT_MUTED))
+                .style(
+                    TextStyle::new()
+                        .font_size(13.0)
+                        .color(scheme.on_surface_variant()),
+                )
                 .into_widget(),
             Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0))
                 .child(
@@ -204,7 +234,7 @@ impl State for PinConfirmDialogState {
                         TextStyle::new()
                             .font_size(12.0)
                             .font_weight(FontWeight::W600)
-                            .color(STATUS_RED),
+                            .color(error_color),
                     )
                     .into_widget(),
             );
@@ -237,6 +267,7 @@ impl State for PinConfirmDialogState {
                             Navigator::pop(app, context, None);
                             (on_ok.0)(app, context);
                         } else {
+                            ctrl_check.set_text(app, "");
                             self.set_state(app, |st| {
                                 st.error_msg = Some("Invalid PIN. Please try again.".to_owned());
                             });

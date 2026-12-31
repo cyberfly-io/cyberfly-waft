@@ -1,17 +1,18 @@
 use cyberfly_core::wallet::{preview_account, validate_mnemonic};
 use waft::{
-    App, Border, BorderRadius, BorderStyle, BoxDecoration, EdgeInsets, Entity, FontWeight,
+    App, Border, BorderRadius, BorderStyle, BoxDecoration, Color, EdgeInsets, Entity, FontWeight,
     IntoWidget, TextEditingControllerLeaf, TextStyle,
 };
 use waft_foundation::{Handle, Listener, Ref};
 use waft_material::{
     Card, FilledButton, Icons, InputDecoration, LinearProgressIndicator, OutlineInputBorder,
-    OutlinedButton, TextButton, TextField,
+    OutlinedButton, TextButton, TextField, Theme,
 };
 use waft_widgets::{
-    BuildContext, Center, Column, Container, CrossAxisAlignment, Icon, MainAxisAlignment, Padding,
-    Row, SingleChildScrollView, SizedBox, State, StateData, StatefulWidget, Text,
-    TextEditingController, WidgetRef, Wrap, state_accessors,
+    AnyBoxConstraints, BuildContext, Center, Column, Container, CrossAxisAlignment, Expanded, Icon,
+    IconData, LayoutBuilder, MainAxisAlignment, MediaQuery, Padding, Row, SingleChildScrollView,
+    SizedBox, State, StateData, StatefulWidget, Text, TextEditingController, WidgetRef, Wrap,
+    state_accessors,
 };
 
 use crate::state::{
@@ -19,8 +20,8 @@ use crate::state::{
     finish_onboarding, save_new_pin, unlock_with_pin,
 };
 use crate::theme::{
-    ACCENT_CYAN, BORDER_SUBTLE, STATUS_GREEN, STATUS_RED, SURFACE_ELEVATED, TEXT_MUTED,
-    copy_with_snack, section_card, with_alpha,
+    ACCENT_CYAN, STATUS_GREEN, STATUS_RED, adaptive_accent, copy_with_snack, section_card,
+    with_alpha,
 };
 
 #[derive(Debug, Clone)]
@@ -42,6 +43,7 @@ impl StatefulWidget for OnboardingScreen {
             pin2_ctrl: None,
             unlock_ctrl: None,
             local_error: None,
+            seed_verify_step: false,
         }
     }
 }
@@ -56,6 +58,7 @@ pub struct OnboardingScreenState {
     pin2_ctrl: Option<Ref<TextEditingController>>,
     unlock_ctrl: Option<Ref<TextEditingController>>,
     local_error: Option<String>,
+    seed_verify_step: bool,
 }
 
 impl State for OnboardingScreenState {
@@ -103,21 +106,40 @@ impl State for OnboardingScreenState {
     fn build(self: Handle<Self>, app: &mut App, context: BuildContext) -> WidgetRef {
         let entity = self.widget(app).state.clone();
         let snap = app.read(&entity).clone();
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == waft::Brightness::Dark;
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
+        let error_color = adaptive_accent(STATUS_RED, &scheme);
+        let muted = scheme.on_surface_variant();
+        let window_width = MediaQuery::size_of(app, context).width();
+        let content_width = (window_width - 40.0).clamp(280.0, 640.0);
         let err_banner = app
             .get(self)
             .local_error
             .clone()
             .or_else(|| snap.last_error.clone());
 
-        let body: WidgetRef = if snap.onboarding == OnboardingStep::Complete && snap.is_locked {
-            self.build_lock_card(app, context, &entity)
+        let locked = snap.onboarding == OnboardingStep::Complete && snap.is_locked;
+        let body: WidgetRef = if locked {
+            let lock_width = content_width.min(460.0);
+            Center::new()
+                .child(
+                    SizedBox::new()
+                        .width(lock_width)
+                        .child(self.build_lock_card(app, context, &entity)),
+                )
+                .into_widget()
         } else {
             match snap.onboarding {
-                OnboardingStep::Welcome => Self::build_welcome(&entity),
+                OnboardingStep::Welcome => Self::build_welcome(app, context, &entity),
                 OnboardingStep::CreateWallet => self.build_create_wallet(app, context, &entity, &snap),
-                OnboardingStep::RestoreWallet => self.build_restore_wallet(app, &entity),
-                OnboardingStep::SetPin => self.build_set_pin(app, &entity),
-                OnboardingStep::TermsAndStart => Self::build_terms(app, &entity, &snap),
+                OnboardingStep::RestoreWallet => {
+                    self.build_restore_wallet(app, context, &entity)
+                }
+                OnboardingStep::SetPin => self.build_set_pin(app, context, &entity),
+                OnboardingStep::TermsAndStart => {
+                    Self::build_terms(app, context, &entity, &snap)
+                }
                 OnboardingStep::Complete => self.build_lock_card(app, context, &entity),
             }
         };
@@ -139,10 +161,14 @@ impl State for OnboardingScreenState {
                 .padding(EdgeInsets::all(16.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(with_alpha(ACCENT_CYAN, 22))
-                        .border_radius(BorderRadius::circular(16.0))
+                        .color(if dark {
+                            with_alpha(ACCENT_CYAN, 22)
+                        } else {
+                            Color::new(0xFFE0F2FE)
+                        })
+                        .border_radius(BorderRadius::circular(18.0))
                         .border(Border::all(
-                            with_alpha(ACCENT_CYAN, 95),
+                            with_alpha(cyan, if dark { 95 } else { 70 }),
                             1.0,
                             BorderStyle::Solid,
                             0.0,
@@ -157,30 +183,38 @@ impl State for OnboardingScreenState {
                                 .padding(EdgeInsets::all(10.0))
                                 .decoration(
                                     BoxDecoration::new()
-                                        .color(with_alpha(ACCENT_CYAN, 40))
-                                        .border_radius(BorderRadius::circular(12.0)),
+                                        .color(with_alpha(cyan, 40))
+                                        .border_radius(BorderRadius::circular(12.0))
+                                        .border(Border::all(
+                                            with_alpha(cyan, 90),
+                                            1.0,
+                                            BorderStyle::Solid,
+                                            0.0,
+                                        )),
                                 )
-                                .child(
-                                    Icon::new(Some(Icons::hub()))
-                                        .size(26.0)
-                                        .color(ACCENT_CYAN),
-                                )
+                                .child(Icon::new(Some(Icons::hub())).size(24.0).color(cyan))
                                 .into_widget(),
-                            Column::new()
-                                .cross_axis_alignment(CrossAxisAlignment::Start)
-                                .children([
-                                    Text::new("Cyberfly Decentralized Node")
-                                        .style(
-                                            TextStyle::new()
-                                                .font_size(20.0)
-                                                .font_weight(FontWeight::W700),
+                            Expanded::new(
+                                Column::new()
+                                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                                    .spacing(2.0)
+                                    .children([
+                                        Text::new("Cyberfly Decentralized Node")
+                                            .style(
+                                                TextStyle::new()
+                                                    .font_size(19.0)
+                                                    .font_weight(FontWeight::W700)
+                                                    .color(scheme.on_surface()),
+                                            )
+                                            .into_widget(),
+                                        Text::new(
+                                            "Iroh 1.6 QUIC P2P + Kadena Chain 1 Wallet & Staking",
                                         )
+                                        .style(TextStyle::new().font_size(12.0).color(muted))
                                         .into_widget(),
-                                    Text::new("Iroh 1.6 QUIC P2P + Kadena Chain 1 Wallet & Staking")
-                                        .style(TextStyle::new().font_size(12.0).color(TEXT_MUTED))
-                                        .into_widget(),
-                                ])
-                                .into_widget(),
+                                    ]),
+                            )
+                            .into_widget(),
                         ]),
                 )
                 .into_widget(),
@@ -190,7 +224,7 @@ impl State for OnboardingScreenState {
             stack.push(
                 LinearProgressIndicator::new()
                     .value(p)
-                    .color(ACCENT_CYAN)
+                    .color(cyan)
                     .into_widget(),
             );
         }
@@ -201,10 +235,25 @@ impl State for OnboardingScreenState {
                     .padding(EdgeInsets::all(12.0))
                     .decoration(
                         BoxDecoration::new()
-                            .border_radius(BorderRadius::circular(10.0))
-                            .border(Border::all(STATUS_RED, 1.0, BorderStyle::Solid, 0.0)),
+                            .color(with_alpha(error_color, 22))
+                            .border_radius(BorderRadius::circular(12.0))
+                            .border(Border::all(error_color, 1.0, BorderStyle::Solid, 0.0)),
                     )
-                    .child(Text::new(err).style(TextStyle::new().color(STATUS_RED)))
+                    .child(
+                        Row::new()
+                            .spacing(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .children([
+                                Icon::new(Some(Icons::error_outline()))
+                                    .size(16.0)
+                                    .color(error_color)
+                                    .into_widget(),
+                                Expanded::new(
+                                    Text::new(err).style(TextStyle::new().color(error_color)),
+                                )
+                                .into_widget(),
+                            ]),
+                    )
                     .into_widget(),
             );
         }
@@ -214,7 +263,7 @@ impl State for OnboardingScreenState {
             .child(
                 Center::new().child(
                     Padding::new(EdgeInsets::all(20.0)).child(
-                        SizedBox::new().width(640.0).child(
+                        SizedBox::new().width(content_width).child(
                             Column::new()
                                 .cross_axis_alignment(CrossAxisAlignment::Start)
                                 .spacing(16.0)
@@ -228,7 +277,26 @@ impl State for OnboardingScreenState {
 }
 
 impl OnboardingScreenState {
-    fn build_welcome(entity: &Entity<CyberflyAppState>) -> WidgetRef {
+    fn build_welcome(
+        app: &mut App,
+        context: BuildContext,
+        entity: &Entity<CyberflyAppState>,
+    ) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let primary = scheme.primary();
+        let item = |icon: IconData, text: &'static str| {
+            Row::new()
+                .spacing(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .children([
+                    Icon::new(Some(icon)).size(18.0).color(primary).into_widget(),
+                    Expanded::new(
+                        Text::new(text).style(TextStyle::new().font_size(13.5)),
+                    )
+                    .into_widget(),
+                ])
+                .into_widget()
+        };
         let e1 = entity.clone();
         let e2 = entity.clone();
         section_card(
@@ -238,14 +306,18 @@ impl OnboardingScreenState {
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .spacing(12.0)
                 .children([
-                    Text::new("• Run an Iroh 1.6 P2P node right on Desktop, Mobile, or Web")
-                        .into_widget(),
-                    Text::new("• Manage Chain 1 KDA & CFLY tokens with your local keys")
-                        .into_widget(),
-                    Text::new("• Stake 50,000 CFLY, claim 6-hour rewards, and share BLAKE3 blobs")
-                        .into_widget(),
-                    Row::new()
+                    item(Icons::hub(), "Run an Iroh 1.6 P2P node on desktop, mobile, or web"),
+                    item(
+                        Icons::account_balance_wallet(),
+                        "Manage Chain 1 KDA & CFLY tokens with keys kept on your device",
+                    ),
+                    item(
+                        Icons::verified_user(),
+                        "Stake CFLY, claim rewards, and share content-addressed blobs",
+                    ),
+                    Wrap::new()
                         .spacing(12.0)
+                        .run_spacing(10.0)
                         .children([
                             FilledButton::new(
                                 Some(Listener::new(move |app| {
@@ -274,119 +346,195 @@ impl OnboardingScreenState {
 
     fn build_create_wallet(
         self: Handle<Self>,
-        app: &App,
+        app: &mut App,
         context: BuildContext,
         entity: &Entity<CyberflyAppState>,
         snap: &CyberflyAppState,
     ) -> WidgetRef {
         let phrase = snap.pending_mnemonic.clone().unwrap_or_default();
         let words: Vec<&str> = phrase.split_whitespace().collect();
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let dark = scheme.brightness() == waft::Brightness::Dark;
+        let chip_bg = if dark {
+            scheme.surface_container_high()
+        } else {
+            Color::new(0xFFF1F5F9)
+        };
         let st = app.get(self);
         let w1 = st.w1_ctrl.clone().expect("w1");
         let w2 = st.w2_ctrl.clone().expect("w2");
         let w3 = st.w3_ctrl.clone().expect("w3");
+        let verify_step = st.seed_verify_step;
 
-        let word_chips: Vec<WidgetRef> = words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                Container::new()
-                    .padding(EdgeInsets::symmetric(10.0, 6.0))
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(SURFACE_ELEVATED)
-                            .border_radius(BorderRadius::circular(8.0))
-                            .border(Border::all(BORDER_SUBTLE, 1.0, BorderStyle::Solid, 0.0)),
-                    )
-                    .child(Text::new(format!("{}. {w}", i + 1)).style(
-                        TextStyle::new().font_family("monospace").font_size(13.0),
-                    ))
-                    .into_widget()
-            })
-            .collect();
+        if !verify_step {
+            let word_chips: Vec<WidgetRef> = words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    Container::new()
+                        .padding(EdgeInsets::symmetric(10.0, 6.0))
+                        .decoration(
+                            BoxDecoration::new()
+                                .color(chip_bg)
+                                .border_radius(BorderRadius::circular(8.0))
+                                .border(Border::all(
+                                    scheme.outline_variant(),
+                                    1.0,
+                                    BorderStyle::Solid,
+                                    0.0,
+                                )),
+                        )
+                        .child(
+                            Text::new(format!("{}. {w}", i + 1)).style(
+                                TextStyle::new()
+                                    .font_family("monospace")
+                                    .font_size(13.0)
+                                    .color(scheme.on_surface()),
+                            ),
+                        )
+                        .into_widget()
+                })
+                .collect();
 
-        let copy_phrase = phrase.clone();
+            let copy_phrase = phrase.clone();
+            let e_regen = entity.clone();
+            let e_back = entity.clone();
+            let (c1, c2, c3) = (w1.clone(), w2.clone(), w3.clone());
+
+            return section_card(
+                "Step 1 — Save Your 12-Word Seed Phrase",
+                Some("Write these 12 words down offline. You will verify 3 of them on the next screen."),
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                    .spacing(12.0)
+                    .children([
+                        Wrap::new()
+                            .spacing(8.0)
+                            .run_spacing(8.0)
+                            .children(word_chips)
+                            .into_widget(),
+                        Wrap::new()
+                            .spacing(8.0)
+                            .run_spacing(8.0)
+                            .children([
+                                OutlinedButton::new(
+                                    Some(Listener::new(move |app| {
+                                        copy_with_snack(app, context, &copy_phrase, "12-word phrase");
+                                    })),
+                                    Some(Text::new("Copy Phrase")),
+                                )
+                                .into_widget(),
+                                TextButton::new(
+                                    Some(Listener::new(move |app| {
+                                        self.set_state(app, |st| {
+                                            st.local_error = None;
+                                            st.seed_verify_step = false;
+                                        });
+                                        begin_create_wallet(app, &e_regen);
+                                    })),
+                                    Some(Text::new("Regenerate")),
+                                )
+                                .into_widget(),
+                            ])
+                            .into_widget(),
+                        Wrap::new()
+                            .spacing(12.0)
+                            .run_spacing(10.0)
+                            .children([
+                                TextButton::new(
+                                    Some(Listener::new(move |app| {
+                                        self.set_state(app, |st| {
+                                            st.local_error = None;
+                                            st.seed_verify_step = false;
+                                        });
+                                        app.update(&e_back, |s, cx| {
+                                            s.onboarding = OnboardingStep::Welcome;
+                                            cx.notify();
+                                        });
+                                    })),
+                                    Some(Text::new("Back")),
+                                )
+                                .into_widget(),
+                                FilledButton::new(
+                                    Some(Listener::new(move |app| {
+                                        c1.set_text(app, "");
+                                        c2.set_text(app, "");
+                                        c3.set_text(app, "");
+                                        self.set_state(app, |st| {
+                                            st.local_error = None;
+                                            st.seed_verify_step = true;
+                                        });
+                                    })),
+                                    Some(Text::new("I've Saved It")),
+                                )
+                                .into_widget(),
+                            ])
+                            .into_widget(),
+                    ])
+                    .into_widget(),
+            );
+        }
+
         let idx = snap.verify_indices;
-        let e_back = entity.clone();
         let e_next = entity.clone();
+        let (v1, v2, v3) = (w1.clone(), w2.clone(), w3.clone());
 
         section_card(
-            "Step 1 — Save Your 12-Word Seed Phrase",
-            Some("Write these 12 words down safely and confirm the highlighted positions below."),
+            "Step 2 — Verify Your Seed Phrase",
+            Some("Enter the 3 requested words from your backup to confirm you saved them safely."),
             Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .spacing(12.0)
                 .children([
-                    Wrap::new().spacing(8.0).run_spacing(8.0).children(word_chips).into_widget(),
-                    Row::new()
-                        .spacing(8.0)
-                        .children([
-                            OutlinedButton::new(
-                                Some(Listener::new(move |app| {
-                                    copy_with_snack(app, context, &copy_phrase, "12-word phrase");
-                                })),
-                                Some(Text::new("Copy Phrase")),
-                            )
-                            .into_widget(),
-                            TextButton::new(
-                                Some(Listener::new(move |app| {
-                                    begin_create_wallet(app, &e_back);
-                                })),
-                                Some(Text::new("Regenerate")),
-                            )
-                            .into_widget(),
-                        ])
-                        .into_widget(),
-                    Text::new("Verify 3 words to continue:")
-                        .style(TextStyle::new().font_weight(FontWeight::W600))
-                        .into_widget(),
-                    Row::new()
-                        .spacing(8.0)
-                        .children([
-                            SizedBox::new()
-                                .width(150.0)
-                                .child(
-                                    TextField::new().controller(w1.erase()).decoration(Some(
+                    LayoutBuilder::new(
+                        move |_app, _ctx, constraints: AnyBoxConstraints| {
+                            let w1 = v1.clone();
+                            let w2 = v2.clone();
+                            let w3 = v3.clone();
+                            let field = |ctrl: Ref<TextEditingController>, n: usize| -> WidgetRef {
+                                TextField::new()
+                                    .controller(ctrl.erase())
+                                    .decoration(Some(
                                         InputDecoration::new()
-                                            .label_text(format!("Word #{}", idx[0] + 1))
+                                            .label_text(format!("Word #{n}"))
                                             .border(OutlineInputBorder::new()),
-                                    )),
-                                )
-                                .into_widget(),
-                            SizedBox::new()
-                                .width(150.0)
-                                .child(
-                                    TextField::new().controller(w2.erase()).decoration(Some(
-                                        InputDecoration::new()
-                                            .label_text(format!("Word #{}", idx[1] + 1))
-                                            .border(OutlineInputBorder::new()),
-                                    )),
-                                )
-                                .into_widget(),
-                            SizedBox::new()
-                                .width(150.0)
-                                .child(
-                                    TextField::new().controller(w3.erase()).decoration(Some(
-                                        InputDecoration::new()
-                                            .label_text(format!("Word #{}", idx[2] + 1))
-                                            .border(OutlineInputBorder::new()),
-                                    )),
-                                )
-                                .into_widget(),
-                        ])
-                        .into_widget(),
+                                    ))
+                                    .into_widget()
+                            };
+                            if constraints.max_width.is_finite()
+                                && constraints.max_width >= 430.0
+                            {
+                                Row::new()
+                                    .spacing(8.0)
+                                    .children([
+                                        Expanded::new(field(w1, idx[0] + 1)).into_widget(),
+                                        Expanded::new(field(w2, idx[1] + 1)).into_widget(),
+                                        Expanded::new(field(w3, idx[2] + 1)).into_widget(),
+                                    ])
+                                    .into_widget()
+                            } else {
+                                Column::new()
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                    .spacing(8.0)
+                                    .children([
+                                        field(w1, idx[0] + 1),
+                                        field(w2, idx[1] + 1),
+                                        field(w3, idx[2] + 1),
+                                    ])
+                                    .into_widget()
+                            }
+                        },
+                    )
+                    .into_widget(),
                     Row::new()
                         .main_axis_alignment(MainAxisAlignment::SpaceBetween)
                         .children([
                             TextButton::new(
-                                Some(Listener::new({
-                                    let e = entity.clone();
-                                    move |app| {
-                                        app.update(&e, |s, cx| {
-                                            s.onboarding = OnboardingStep::Welcome;
-                                            cx.notify();
-                                        });
-                                    }
+                                Some(Listener::new(move |app| {
+                                    self.set_state(app, |st| {
+                                        st.local_error = None;
+                                        st.seed_verify_step = false;
+                                    });
                                 })),
                                 Some(Text::new("Back")),
                             )
@@ -405,7 +553,10 @@ impl OnboardingScreenState {
                                         && words[idx[1]] == g2
                                         && words[idx[2]] == g3
                                     {
-                                        self.set_state(app, |st| st.local_error = None);
+                                        self.set_state(app, |st| {
+                                            st.local_error = None;
+                                            st.seed_verify_step = false;
+                                        });
                                         complete_wallet_phrase(app, &e_next, &phrase);
                                     } else {
                                         self.set_state(app, |st| {
@@ -427,9 +578,13 @@ impl OnboardingScreenState {
 
     fn build_restore_wallet(
         self: Handle<Self>,
-        app: &App,
+        app: &mut App,
+        context: BuildContext,
         entity: &Entity<CyberflyAppState>,
     ) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let success = adaptive_accent(STATUS_GREEN, &scheme);
+        let muted = scheme.on_surface_variant();
         let ctrl = app.get(self).restore_ctrl.clone().expect("restore ctrl");
         let raw = ctrl.text_value(app).to_owned();
         let preview = if validate_mnemonic(&raw) {
@@ -464,9 +619,9 @@ impl OnboardingScreenState {
                             .unwrap_or_else(|| "Enter all 12 words to preview derived k: address".to_owned()),
                     )
                     .style(TextStyle::new().font_size(12.0).color(if preview.is_some() {
-                        STATUS_GREEN
+                        success
                     } else {
-                        TEXT_MUTED
+                        muted
                     }))
                     .into_widget(),
                     Row::new()
@@ -504,7 +659,12 @@ impl OnboardingScreenState {
         )
     }
 
-    fn build_set_pin(self: Handle<Self>, app: &App, entity: &Entity<CyberflyAppState>) -> WidgetRef {
+    fn build_set_pin(
+        self: Handle<Self>,
+        app: &App,
+        _context: BuildContext,
+        entity: &Entity<CyberflyAppState>,
+    ) -> WidgetRef {
         let p1 = app.get(self).pin1_ctrl.clone().expect("pin1");
         let p2 = app.get(self).pin2_ctrl.clone().expect("pin2");
         let e_next = entity.clone();
@@ -566,10 +726,14 @@ impl OnboardingScreenState {
     }
 
     fn build_terms(
-        _app: &App,
+        app: &mut App,
+        context: BuildContext,
         entity: &Entity<CyberflyAppState>,
         snap: &CyberflyAppState,
     ) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
+        let muted = scheme.on_surface_variant();
         let acct = snap
             .wallet
             .as_ref()
@@ -592,15 +756,13 @@ impl OnboardingScreenState {
                                     .spacing(4.0)
                                     .children([
                                         Text::new("Kadena Account")
-                                            .style(
-                                                TextStyle::new().font_size(12.0).color(TEXT_MUTED),
-                                            )
+                                            .style(TextStyle::new().font_size(12.0).color(muted))
                                             .into_widget(),
                                         Text::new(acct)
                                             .style(
                                                 TextStyle::new()
                                                     .font_family("monospace")
-                                                    .color(ACCENT_CYAN),
+                                                    .color(cyan),
                                             )
                                             .into_widget(),
                                     ]),
@@ -619,6 +781,7 @@ impl OnboardingScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(8.0)
                                 .children([
                                     Icon::new(Some(Icons::check())).size(18.0).into_widget(),
@@ -672,6 +835,7 @@ impl OnboardingScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(8.0)
                                 .children([
                                     Icon::new(Some(Icons::lock_open())).size(18.0).into_widget(),

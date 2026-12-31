@@ -1,13 +1,12 @@
 use cyberfly_core::models::BackendMode;
-use waft::{App, Entity, IntoWidget, TextStyle};
+use waft::{App, Entity, IntoWidget, TextOverflow, TextStyle};
 use waft_foundation::Listener;
 use waft_material::{
-    Divider, FilledButton, Icons, LinearProgressIndicator, ListTile, OutlinedButton, Theme,
-    WindowSizeClass, WindowWidthSizeClass,
+    FilledButton, Icons, LinearProgressIndicator, ListTile, OutlinedButton, Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, CrossAxisAlignment, Expanded, Icon, Row, SizedBox, StatelessWidget, Text,
-    WidgetRef, Wrap,
+    AnyBoxConstraints, BuildContext, Column, CrossAxisAlignment, Expanded, Icon, LayoutBuilder,
+    Row, StatelessWidget, Text, WidgetRef, Wrap,
 };
 
 use crate::platform::embedded_p2p_supported;
@@ -30,7 +29,6 @@ pub struct HomeScreen {
 impl StatelessWidget for HomeScreen {
     fn build(&self, app: &mut App, context: BuildContext) -> WidgetRef {
         let snap = app.read(&self.state).clone();
-        let size_class = WindowSizeClass::of(app, context);
         let scheme = Theme::of(app, context).color_scheme.clone();
         let muted = scheme.on_surface_variant();
 
@@ -75,6 +73,131 @@ impl StatelessWidget for HomeScreen {
             snap.startup_progress.clone()
         };
 
+        let mut hero_buttons: Vec<WidgetRef> = Vec::new();
+        if is_embedded {
+            if snap.node_status.is_running {
+                hero_buttons.push(
+                    OutlinedButton::new(
+                        if snap.node_action_busy {
+                            None
+                        } else {
+                            Some(Listener::new(move |app| {
+                                stop_node_action(app, e_stop.clone());
+                            }))
+                        },
+                        Some(
+                            Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
+                                .spacing(6.0)
+                                .children([
+                                Icon::new(Some(Icons::stop_circle()))
+                                    .size(16.0)
+                                    .into_widget(),
+                                Text::new("Stop Node").into_widget(),
+                            ]),
+                        ),
+                    )
+                    .into_widget(),
+                );
+            } else {
+                hero_buttons.push(
+                    FilledButton::new(
+                        if snap.node_action_busy {
+                            None
+                        } else {
+                            Some(Listener::new(move |app| {
+                                start_node_action(app, e_start.clone());
+                            }))
+                        },
+                        Some(
+                            Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
+                                .spacing(6.0)
+                                .children([
+                                Icon::new(Some(Icons::play_arrow()))
+                                    .size(16.0)
+                                    .into_widget(),
+                                Text::new("Start Node").into_widget(),
+                            ]),
+                        ),
+                    )
+                    .into_widget(),
+                );
+            }
+        } else {
+            hero_buttons.push(
+                FilledButton::new(
+                    if snap.node_action_busy {
+                        None
+                    } else {
+                        Some(Listener::new(move |app| {
+                            refresh_remote_action(app, e_refresh.clone());
+                        }))
+                    },
+                    Some(
+                        Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
+                                .spacing(6.0)
+                                .children([
+                            Icon::new(Some(Icons::refresh())).size(16.0).into_widget(),
+                            Text::new("Refresh Remote").into_widget(),
+                        ]),
+                    ),
+                )
+                .into_widget(),
+            );
+        }
+        if !ticket_qr.is_empty() {
+            hero_buttons.push(
+                OutlinedButton::new(
+                    Some(Listener::new(move |app| {
+                        show_qr_dialog(
+                            app,
+                            context,
+                            "Node EndpointTicket",
+                            "Scan or copy to dial this node via Iroh 1.6.",
+                            ticket_qr.clone(),
+                        );
+                    })),
+                    Some(
+                        Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
+                                .spacing(6.0)
+                                .children([
+                            Icon::new(Some(Icons::qr_code())).size(16.0).into_widget(),
+                            Text::new("Ticket QR").into_widget(),
+                        ]),
+                    ),
+                )
+                .into_widget(),
+            );
+        }
+        hero_buttons.push(
+            OutlinedButton::new(
+                Some(Listener::new({
+                    let e = self.state.clone();
+                    move |app| {
+                        refresh_kadena_action(app, e.clone());
+                    }
+                })),
+                Some(
+                    Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
+                                .spacing(6.0)
+                                .children([
+                        Icon::new(Some(Icons::sync())).size(16.0).into_widget(),
+                        Text::new(if snap.kadena_loading {
+                            "Syncing..."
+                        } else {
+                            "Sync Chain"
+                        })
+                        .into_widget(),
+                    ]),
+                ),
+            )
+            .into_widget(),
+        );
+
         let status_controls = hero_card(
             Icons::hub(),
             if is_embedded {
@@ -87,109 +210,13 @@ impl StatelessWidget for HomeScreen {
             Wrap::new()
                 .spacing(10.0)
                 .run_spacing(10.0)
-                .children([
-                    if is_embedded {
-                        if snap.node_status.is_running {
-                            OutlinedButton::new(
-                                if snap.node_action_busy {
-                                    None
-                                } else {
-                                    Some(Listener::new(move |app| {
-                                        stop_node_action(app, e_stop.clone());
-                                    }))
-                                },
-                                Some(
-                                    Row::new().spacing(6.0).children([
-                                        Icon::new(Some(Icons::stop_circle()))
-                                            .size(16.0)
-                                            .into_widget(),
-                                        Text::new("Stop Node").into_widget(),
-                                    ]),
-                                ),
-                            )
-                            .into_widget()
-                        } else {
-                            FilledButton::new(
-                                if snap.node_action_busy {
-                                    None
-                                } else {
-                                    Some(Listener::new(move |app| {
-                                        start_node_action(app, e_start.clone());
-                                    }))
-                                },
-                                Some(
-                                    Row::new().spacing(6.0).children([
-                                        Icon::new(Some(Icons::play_arrow()))
-                                            .size(16.0)
-                                            .into_widget(),
-                                        Text::new("Start Node").into_widget(),
-                                    ]),
-                                ),
-                            )
-                            .into_widget()
-                        }
-                    } else {
-                        FilledButton::new(
-                            Some(Listener::new(move |app| {
-                                refresh_remote_action(app, e_refresh.clone());
-                            })),
-                            Some(
-                                Row::new().spacing(6.0).children([
-                                    Icon::new(Some(Icons::refresh()))
-                                        .size(16.0)
-                                        .into_widget(),
-                                    Text::new("Refresh Remote").into_widget(),
-                                ]),
-                            ),
-                        )
-                        .into_widget()
-                    },
-                    if !ticket_qr.is_empty() {
-                        OutlinedButton::new(
-                            Some(Listener::new(move |app| {
-                                show_qr_dialog(
-                                    app,
-                                    context,
-                                    "Node EndpointTicket",
-                                    "Scan or copy to dial this node via Iroh 1.6.",
-                                    ticket_qr.clone(),
-                                );
-                            })),
-                            Some(
-                                Row::new().spacing(6.0).children([
-                                    Icon::new(Some(Icons::qr_code())).size(16.0).into_widget(),
-                                    Text::new("Ticket QR").into_widget(),
-                                ]),
-                            ),
-                        )
-                        .into_widget()
-                    } else {
-                        SizedBox::new().into_widget()
-                    },
-                    OutlinedButton::new(
-                        Some(Listener::new({
-                            let e = self.state.clone();
-                            move |app| {
-                                refresh_kadena_action(app, e.clone());
-                            }
-                        })),
-                        Some(
-                            Row::new().spacing(6.0).children([
-                                Icon::new(Some(Icons::sync())).size(16.0).into_widget(),
-                                Text::new("Sync Chain").into_widget(),
-                            ]),
-                        ),
-                    )
-                    .into_widget(),
-                ])
+                .children(hero_buttons)
                 .into_widget(),
         );
 
         let total_paths = direct_count + relay_count;
         let direct_ratio = if total_paths > 0 {
             direct_count as f64 / total_paths as f64
-        } else if snap.node_status.is_running {
-            0.0
         } else {
             0.0
         };
@@ -340,7 +367,9 @@ impl StatelessWidget for HomeScreen {
                         )
                         .title(
                             Text::new(short_id(&p.remote_id))
-                                .style(TextStyle::new().font_family("monospace")),
+                                .max_lines(1)
+                                .overflow(TextOverflow::Ellipsis)
+                                .style(TextStyle::new().font_size(13.0).font_family("monospace")),
                         )
                         .subtitle(Text::new(format!(
                             "ALPN: {} • {}",
@@ -351,7 +380,9 @@ impl StatelessWidget for HomeScreen {
                             &format!(
                                 "{}{}",
                                 p.transport_kind,
-                                p.rtt_ms.map(|r| format!(" ({r} ms)")).unwrap_or_default()
+                                p.rtt_ms
+                                    .map(|r| format!(" · {r}ms"))
+                                    .unwrap_or_default()
                             ),
                             badge_color,
                         ))
@@ -371,24 +402,30 @@ impl StatelessWidget for HomeScreen {
             paths_body,
         );
 
-        let middle_grid: WidgetRef = if size_class.width >= WindowWidthSizeClass::Expanded {
-            Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .spacing(16.0)
-                .children([
-                    Expanded::new(metrics_section).into_widget(),
-                    Expanded::new(identity_section).into_widget(),
-                ])
-                .into_widget()
-        } else {
-            Column::new()
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .spacing(16.0)
-                .children([metrics_section, identity_section])
-                .into_widget()
-        };
-
-        let _ = Divider::new();
+        let left_card = metrics_section;
+        let right_card = identity_section;
+        let middle_grid = LayoutBuilder::new(
+            move |_app, _context, constraints: AnyBoxConstraints| {
+                let width = constraints.max_width;
+                if width.is_finite() && width >= 900.0 {
+                    Row::new()
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .spacing(16.0)
+                        .children([
+                            Expanded::new(left_card.clone()).into_widget(),
+                            Expanded::new(right_card.clone()).into_widget(),
+                        ])
+                        .into_widget()
+                } else {
+                    Column::new()
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .spacing(16.0)
+                        .children([left_card.clone(), right_card.clone()])
+                        .into_widget()
+                }
+            },
+        )
+        .into_widget();
 
         page_scroll(
             Column::new()

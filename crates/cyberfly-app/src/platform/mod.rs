@@ -40,8 +40,15 @@ static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn app_data_dir() -> PathBuf {
-    let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("cyberfly-waft")
+    #[cfg(target_os = "android")]
+    {
+        PathBuf::from("/data/data/io.cyberfly.node/files")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("cyberfly-waft")
+    }
 }
 
 pub fn load_persisted<T: DeserializeOwned>(key: &str) -> Option<T> {

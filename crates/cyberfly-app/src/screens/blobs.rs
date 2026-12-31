@@ -1,6 +1,6 @@
 use waft::{
     App, Border, BorderRadius, BorderStyle, BoxDecoration, EdgeInsets, Entity, FontWeight,
-    IntoWidget, TextEditingControllerLeaf, TextStyle,
+    IntoWidget, TextEditingControllerLeaf, TextOverflow, TextStyle,
 };
 use waft_foundation::{Handle, Listener, Ref};
 use waft_material::{
@@ -8,8 +8,8 @@ use waft_material::{
     TextField, Theme,
 };
 use waft_widgets::{
-    BuildContext, Column, Container, CrossAxisAlignment, Icon, MainAxisAlignment, Padding, Row,
-    State, StateData, StatefulWidget, Text, TextEditingController, WidgetRef, state_accessors,
+    BuildContext, Column, Container, CrossAxisAlignment, Expanded, Icon, Padding, Row, State,
+    StateData, StatefulWidget, Text, TextEditingController, WidgetRef, state_accessors,
 };
 
 use crate::screens::{page_scroll, show_qr_dialog};
@@ -18,8 +18,8 @@ use crate::state::{
     refresh_blobs_action,
 };
 use crate::theme::{
-    ACCENT_CYAN, ACCENT_INDIGO, CopyableRow, STATUS_GREEN, copy_with_snack, empty_state,
-    format_bytes, section_card_icon, short_id,
+    ACCENT_CYAN, ACCENT_INDIGO, CopyableRow, STATUS_GREEN, adaptive_accent, copy_with_snack,
+    empty_state, format_bytes, section_card_icon, short_id,
 };
 
 #[derive(Debug, Clone)]
@@ -123,6 +123,7 @@ impl State for BlobsScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(6.0)
                                 .children([
                                     Icon::new(Some(Icons::link())).size(16.0).into_widget(),
@@ -204,6 +205,7 @@ impl State for BlobsScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(6.0)
                                 .children([
                                     Icon::new(Some(Icons::cloud_download()))
@@ -218,9 +220,11 @@ impl State for BlobsScreenState {
                 .into_widget(),
         );
 
-        let scheme = &Theme::of(app, context).color_scheme;
+        let scheme = Theme::of(app, context).color_scheme.clone();
         let row_bg = scheme.surface_container();
         let row_border = scheme.outline_variant();
+        let green = adaptive_accent(STATUS_GREEN, &scheme);
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
 
         let blob_rows: Vec<WidgetRef> = if snap.blobs.is_empty() {
             vec![empty_state(
@@ -256,36 +260,45 @@ impl State for BlobsScreenState {
                                 .spacing(6.0)
                                 .children([
                                     Row::new()
-                                        .main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                                        .spacing(6.0)
+                                        .cross_axis_alignment(CrossAxisAlignment::Center)
                                         .children([
-                                            Column::new()
-                                                .cross_axis_alignment(CrossAxisAlignment::Start)
-                                                .children([
-                                                    Text::new(
-                                                        blob.label
-                                                            .as_deref()
-                                                            .unwrap_or("Untitled Blob"),
-                                                    )
-                                                    .style(
-                                                        TextStyle::new()
-                                                            .font_weight(FontWeight::W600),
-                                                    )
-                                                    .into_widget(),
-                                                    Text::new(format!(
-                                                        "BLAKE3: {} • {}",
-                                                        short_id(&blob.hash),
-                                                        format_bytes(blob.size_bytes)
-                                                    ))
-                                                    .style(
-                                                        TextStyle::new()
-                                                            .font_size(12.0)
-                                                            .color(STATUS_GREEN),
-                                                    )
-                                                    .into_widget(),
-                                                ])
-                                                .into_widget(),
+                                            Expanded::new(
+                                                Column::new()
+                                                    .cross_axis_alignment(CrossAxisAlignment::Start)
+                                                    .spacing(2.0)
+                                                    .children([
+                                                        Text::new(
+                                                            blob.label
+                                                                .as_deref()
+                                                                .unwrap_or("Untitled Blob"),
+                                                        )
+                                                        .max_lines(1)
+                                                        .overflow(TextOverflow::Ellipsis)
+                                                        .style(
+                                                            TextStyle::new()
+                                                                .font_weight(FontWeight::W600),
+                                                        )
+                                                        .into_widget(),
+                                                        Text::new(format!(
+                                                            "BLAKE3: {} • {}",
+                                                            short_id(&blob.hash),
+                                                            format_bytes(blob.size_bytes)
+                                                        ))
+                                                        .max_lines(1)
+                                                        .overflow(TextOverflow::Ellipsis)
+                                                        .style(
+                                                            TextStyle::new()
+                                                                .font_size(12.0)
+                                                                .color(green),
+                                                        )
+                                                        .into_widget(),
+                                                    ]),
+                                            )
+                                            .into_widget(),
                                             Row::new()
-                                                .spacing(4.0)
+                                                .spacing(2.0)
+                                                .main_axis_size(waft::MainAxisSize::Min)
                                                 .children([
                                                     IconButton::new(
                                                         Some(Listener::new(move |app| {
@@ -335,11 +348,12 @@ impl State for BlobsScreenState {
                                         .into_widget(),
                                     Text::new(&blob.ticket)
                                         .max_lines(2)
+                                        .overflow(TextOverflow::Ellipsis)
                                         .style(
                                             TextStyle::new()
                                                 .font_size(11.0)
                                                 .font_family("monospace")
-                                                .color(ACCENT_CYAN),
+                                                .color(cyan),
                                         )
                                         .into_widget(),
                                 ]),

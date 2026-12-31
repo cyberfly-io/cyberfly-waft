@@ -23,7 +23,7 @@ use crate::state::{
     CyberflyAppState, dial_peer_action, format_countdown, refresh_kadena_action, submit_kadena_tx,
 };
 use crate::theme::{
-    ACCENT_CYAN, ACCENT_INDIGO, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, empty_state,
+    ACCENT_CYAN, ACCENT_INDIGO, STATUS_AMBER, STATUS_GREEN, STATUS_RED, adaptive_accent, empty_state,
     hero_card, metric_grid, section_card_icon, short_id, status_badge,
 };
 
@@ -125,6 +125,7 @@ impl State for StakingScreenState {
                         })),
                         Some(
                             Row::new()
+                                .main_axis_size(waft::MainAxisSize::Min)
                                 .spacing(6.0)
                                 .children([
                                     Icon::new(Some(Icons::refresh())).size(16.0).into_widget(),
@@ -139,6 +140,7 @@ impl State for StakingScreenState {
 
         let peer_id = snap.active_peer_id();
         let my_node_card = Self::build_my_node_card(
+            app,
             context,
             &entity,
             &snap,
@@ -362,6 +364,7 @@ impl State for StakingScreenState {
 
 impl StakingScreenState {
     fn build_my_node_card(
+        app: &mut App,
         context: BuildContext,
         entity: &Entity<CyberflyAppState>,
         snap: &CyberflyAppState,
@@ -369,6 +372,10 @@ impl StakingScreenState {
         multi_ctrl: &Ref<TextEditingController>,
         now_secs: i64,
     ) -> WidgetRef {
+        let scheme = Theme::of(app, context).color_scheme.clone();
+        let muted = scheme.on_surface_variant();
+        let cyan = adaptive_accent(ACCENT_CYAN, &scheme);
+        let green = adaptive_accent(STATUS_GREEN, &scheme);
         let Some(pid) = peer_id else {
             return section_card_icon(
                 Icons::verified_user(),
@@ -376,7 +383,7 @@ impl StakingScreenState {
                 "My Staked Node",
                 Some("Start your node or wait for Chainweb account-nodes sync."),
                 Text::new("No local or registered Peer ID available yet.")
-                    .style(TextStyle::new().color(TEXT_MUTED))
+                    .style(TextStyle::new().color(muted))
                     .into_widget(),
             );
         };
@@ -629,7 +636,7 @@ impl StakingScreenState {
                         let epoch_progress = (1.0 - (countdown_secs as f64 / 21_600.0)).clamp(0.0, 1.0);
                         LinearProgressIndicator::new()
                             .value(epoch_progress)
-                            .color(if can_claim { STATUS_GREEN } else { ACCENT_CYAN })
+                            .color(if can_claim { green } else { cyan })
                             .into_widget()
                     } else {
                         SizedBox::new().into_widget()
