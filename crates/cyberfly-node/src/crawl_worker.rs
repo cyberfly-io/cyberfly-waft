@@ -127,6 +127,18 @@ pub struct LiveAuditRow {
     pub whatsapp_phone: Option<String>,
     pub ad_pixels: Option<String>,
     pub social_links: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maps_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geo_lat_lng: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_description: Option<String>,
     pub expired_check: Option<ExpiredDomainRow>,
 }
 
@@ -195,7 +207,7 @@ impl CrawlMeshWorker {
         let max_concurrent_tasks = std::env::var("CYBERFLY_CRAWL_MAX_TASKS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(1)
+            .unwrap_or(2)
             .clamp(1, 2);
 
         Arc::new(Self {
@@ -818,6 +830,334 @@ fn extract_social_links(low: &str) -> Vec<String> {
     out
 }
 
+fn extract_meta_attr(html: &str, low: &str, attr_key: &str, attr_val: &str) -> String {
+    let mut offset = 0;
+    while let Some(pos) = low[offset..].find("<meta") {
+        let start = offset + pos;
+        let Some(gt_rel) = low[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + gt_rel + 1;
+        let tag_low = &low[start..tag_end];
+        let tag_orig = if html.is_char_boundary(start) && html.is_char_boundary(tag_end) {
+            &html[start..tag_end]
+        } else {
+            tag_low
+        };
+        let key_match = get_html_attr(tag_orig, tag_low, attr_key)
+            .map(|v| v.eq_ignore_ascii_case(attr_val))
+            .unwrap_or(false);
+        if key_match {
+            if let Some(content) = get_html_attr(tag_orig, tag_low, "content") {
+                if !content.trim().is_empty() {
+                    return content;
+                }
+            }
+        }
+        offset = tag_end;
+        if offset >= low.len() {
+            break;
+        }
+    }
+    String::new()
+}
+
+fn get_html_attr(tag_orig: &str, tag_low: &str, attr_name: &str) -> Option<String> {
+    let pat = format!("{attr_name}=");
+    let mut offset = 0;
+    while let Some(pos) = tag_low[offset..].find(&pat) {
+        let abs = offset + pos;
+        if abs > 0 {
+            let prev = tag_low.as_bytes()[abs - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'-' || prev == b'_' {
+                offset = abs + pat.len();
+                continue;
+            }
+        }
+        let val_start = abs + pat.len();
+        let rest_orig = &tag_orig[val_start..];
+        let mut chars = rest_orig.chars();
+        let first = chars.next()?;
+        let val = if first == '"' || first == '\'' {
+            let inner = &rest_orig[first.len_utf8()..];
+            let end = inner.find(first)?;
+            &inner[..end]
+        } else {
+            let end = rest_orig
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest_orig.len());
+            &rest_orig[..end]
+        };
+        return Some(val.trim().to_owned());
+    }
+    None
+}
+
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn extract_generator(html: &str, low: &str) -> String {
+    decode_html_entities(&extract_meta_attr(html, low, "name", "generator"))
+        .trim()
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// Extract a clean meta description only when its length meets Google Search snippet
+/// quality guidelines (non-trivial >= 50 chars, not keyword-stuffed <= 320 chars,
+/// trimmed on a word boundary to <= 160 chars).
+fn extract_meta_description(html: &str, low: &str) -> String {
+    let sample_html = utf8_prefix(html, 80_000);
+    let sample_low = utf8_prefix(low, 80_000);
+    let mut raw = extract_meta_attr(sample_html, sample_low, "name", "description");
+    if raw.is_empty() {
+        raw = extract_meta_attr(sample_html, sample_low, "property", "og:description");
+    }
+    let cleaned = decode_html_entities(&raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let char_len = cleaned.chars().count();
+    if !(50..=320).contains(&char_len) {
+        return String::new();
+    }
+    if char_len <= 160 {
+        return cleaned;
+    }
+    let truncated: String = cleaned.chars().take(160).collect();
+    if let Some(pos) = truncated.rfind(' ')
+        && pos >= 80
+    {
+        return format!("{}…", truncated[..pos].trim_end_matches([',', ';', '.']));
+    }
+    format!("{}…", truncated.trim_end())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BusinessLocation {
+    pub address: String,
+    pub city: String,
+    pub country: String,
+    pub maps_url: String,
+    pub geo_lat_lng: String,
+}
+
+fn json_str(v: Option<&serde_json::Value>) -> String {
+    match v {
+        Some(serde_json::Value::String(s)) => s.trim().to_owned(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Object(map)) => map
+            .get("name")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn walk_jsonld_location(val: &serde_json::Value, out: &mut BusinessLocation, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                walk_jsonld_location(item, out, depth + 1);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(addr) = map.get("address") {
+                if let Some(obj) = addr.as_object() {
+                    if out.address.is_empty() {
+                        let street = json_str(obj.get("streetAddress"));
+                        let city = json_str(obj.get("addressLocality"));
+                        let region = json_str(obj.get("addressRegion"));
+                        let postal = json_str(obj.get("postalCode"));
+                        let country = json_str(obj.get("addressCountry"));
+                        let parts: Vec<String> = [
+                            street.as_str(),
+                            city.as_str(),
+                            region.as_str(),
+                            postal.as_str(),
+                            country.as_str(),
+                        ]
+                        .iter()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (*s).to_owned())
+                        .collect();
+                        if !parts.is_empty() {
+                            out.address = parts.join(", ");
+                        }
+                        if out.city.is_empty() && !city.is_empty() {
+                            out.city = city;
+                        }
+                        if out.country.is_empty() && !country.is_empty() {
+                            out.country = if country.len() == 2 {
+                                country.to_uppercase()
+                            } else {
+                                country
+                            };
+                        }
+                    }
+                } else if let Some(s) = addr.as_str()
+                    && out.address.is_empty()
+                    && !s.trim().is_empty()
+                {
+                    out.address = s.trim().to_owned();
+                }
+            }
+            if let Some(geo) = map.get("geo").and_then(|g| g.as_object())
+                && out.geo_lat_lng.is_empty()
+            {
+                let lat = json_str(geo.get("latitude"));
+                let lng = json_str(geo.get("longitude"));
+                if !lat.is_empty() && !lng.is_empty() {
+                    out.geo_lat_lng = format!("{lat},{lng}");
+                }
+            }
+            if out.maps_url.is_empty()
+                && let Some(has_map) = map.get("hasMap").and_then(|v| v.as_str())
+            {
+                let trimmed = has_map.trim();
+                if trimmed.starts_with("https://") && trimmed.contains("map") {
+                    out.maps_url = trimmed.chars().take(280).collect();
+                }
+            }
+            for k in [
+                "@graph",
+                "location",
+                "mainEntity",
+                "subOrganization",
+                "department",
+            ] {
+                if let Some(sub) = map.get(k) {
+                    walk_jsonld_location(sub, out, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_maps_url_light(html: &str, low: &str) -> String {
+    for needle in [
+        "google.com/maps",
+        "maps.google.",
+        "maps.app.goo.gl/",
+        "goo.gl/maps/",
+    ] {
+        let mut offset = 0;
+        while let Some(pos) = low[offset..].find(needle) {
+            let abs = offset + pos;
+            let prefix = &low[..abs];
+            if let Some(scheme_rel) = prefix.rfind("https://").or_else(|| prefix.rfind("http://")) {
+                if abs - scheme_rel <= 24 {
+                    let rest = &html[scheme_rel..];
+                    let end = rest
+                        .find(|c: char| {
+                            c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')')
+                        })
+                        .unwrap_or(rest.len());
+                    let url = rest[..end].trim_end_matches([',', ';', '.']);
+                    if url.len() > needle.len() + 8 {
+                        return url.chars().take(280).collect();
+                    }
+                }
+            }
+            offset = abs + needle.len();
+            if offset >= low.len() {
+                break;
+            }
+        }
+    }
+    String::new()
+}
+
+fn extract_coords_from_maps_url(url: &str) -> String {
+    let Some(at_pos) = url.find('@') else {
+        return String::new();
+    };
+    let rest = &url[at_pos + 1..];
+    let mut parts = rest.split(',');
+    let (Some(lat), Some(lng)) = (parts.next(), parts.next()) else {
+        return String::new();
+    };
+    let valid_num = |s: &str| {
+        let trimmed = s.strip_prefix('-').unwrap_or(s);
+        let mut dot = trimmed.split('.');
+        match (dot.next(), dot.next(), dot.next()) {
+            (Some(a), Some(b), None) => {
+                (1..=3).contains(&a.len())
+                    && !b.is_empty()
+                    && a.bytes().all(|c| c.is_ascii_digit())
+                    && b.bytes().all(|c| c.is_ascii_digit())
+            }
+            _ => false,
+        }
+    };
+    if valid_num(lat) && valid_num(lng) {
+        format!("{lat},{lng}")
+    } else {
+        String::new()
+    }
+}
+
+pub fn extract_business_location(html: &str, low: &str) -> BusinessLocation {
+    let mut out = BusinessLocation::default();
+    let sample_html = utf8_prefix(html, 250_000);
+    let sample_low = utf8_prefix(low, 250_000);
+
+    let mut offset = 0;
+    let mut parsed_blocks = 0usize;
+    while parsed_blocks < 8 {
+        let Some(rel) = sample_low[offset..].find("<script") else {
+            break;
+        };
+        let start = offset + rel;
+        let Some(gt_rel) = sample_low[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + gt_rel + 1;
+        let Some(close_rel) = sample_low[tag_end..].find("</script>") else {
+            break;
+        };
+        let close_pos = tag_end + close_rel;
+        if sample_low[start..tag_end].contains("ld+json") {
+            parsed_blocks += 1;
+            let raw = sample_html[tag_end..close_pos].trim();
+            if !raw.is_empty()
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+            {
+                walk_jsonld_location(&val, &mut out, 0);
+            }
+            if !out.address.is_empty() && !out.geo_lat_lng.is_empty() && !out.maps_url.is_empty() {
+                break;
+            }
+        }
+        offset = close_pos + "</script>".len();
+        if offset >= sample_low.len() {
+            break;
+        }
+    }
+
+    if out.maps_url.is_empty() {
+        out.maps_url = extract_maps_url_light(sample_html, sample_low);
+    }
+    if out.geo_lat_lng.is_empty() && !out.maps_url.is_empty() {
+        out.geo_lat_lng = extract_coords_from_maps_url(&out.maps_url);
+    }
+    out
+}
+
 fn any_contains(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
@@ -869,6 +1209,12 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
                             whatsapp_phone: Some(String::new()),
                             ad_pixels: Some(String::new()),
                             social_links: Some(String::new()),
+                            business_address: Some(String::new()),
+                            business_city: Some(String::new()),
+                            business_country: Some(String::new()),
+                            maps_url: Some(String::new()),
+                            geo_lat_lng: Some(String::new()),
+                            meta_description: Some(String::new()),
                             expired_check: None,
                         },
                         resolved_ips: None,
@@ -907,6 +1253,12 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
                 whatsapp_phone: Some(String::new()),
                 ad_pixels: Some(String::new()),
                 social_links: Some(String::new()),
+                business_address: Some(String::new()),
+                business_city: Some(String::new()),
+                business_country: Some(String::new()),
+                maps_url: Some(String::new()),
+                geo_lat_lng: Some(String::new()),
+                meta_description: Some(String::new()),
                 expired_check: None,
             },
             resolved_ips: None,
@@ -919,6 +1271,7 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
     let mut is_https = 0i64;
     let mut ttfb_ms = 0i64;
     let mut title = String::new();
+    let mut generator = String::new();
     let mut detected: Vec<String> = Vec::new();
     let mut emails_set: BTreeSet<String> = BTreeSet::new();
     let mut issues: Vec<String> = Vec::new();
@@ -930,6 +1283,8 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
     let mut whatsapp_phone = String::new();
     let mut ad_pixels: Vec<String> = Vec::new();
     let mut social_links: Vec<String> = Vec::new();
+    let mut location = BusinessLocation::default();
+    let mut meta_description = String::new();
 
     let mut resp_opt = None;
     for scheme in ["https", "http"] {
@@ -971,43 +1326,247 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
         let head = utf8_prefix(&body, 140_000);
         let head_low = head.to_lowercase();
         title = extract_title(head, &head_low);
+        generator = extract_generator(head, &head_low);
+        location = extract_business_location(head, &head_low);
+        meta_description = extract_meta_description(head, &head_low);
 
         let blob = format!("{headers_low}\n{}", utf8_prefix(&head_low, 110_000));
         const TECH_RULES: &[(&str, &[&str])] = &[
-            ("shopify", &["cdn.shopify.com", "x-shopid", "x-shopify-stage", "shopify.theme"]),
+            // E-Commerce & Payments
+            ("shopify", &["cdn.shopify.com", "sdks.shopifycdn.com", "shopify-checkout-api-token", "x-shopid", "x-shopify-stage", "shopify.theme", "myshopify.com"]),
             ("woocommerce", &["woocommerce", "/wp-content/plugins/woocommerce"]),
-            ("wordpress", &["/wp-content/", "/wp-includes/", "content=\"wordpress", "content='wordpress"]),
             ("magento", &["mage.cookies", "x-magento-", "magento"]),
             ("prestashop", &["prestashop", "/modules/ps_"]),
-            ("opencart", &["catalog/view/theme", "route=common/home", "opencart"]),
+            ("opencart", &["catalog/view/theme", "route=common/home", "opencart", "ocsessid"]),
+            ("bigcommerce", &["bigcommerce.com", "bigcommerce"]),
+            ("ecwid", &["app.ecwid.com/script.js", "app.multiscreenstore.com/script.js"]),
+            ("shoplazza", &["shoplazza_source"]),
+            ("shopware", &["shopware", "sw-csrf-token", "/bundles/storefront/"]),
+            ("vtex", &["server: vtex io", "vtexfingerprint", "vtexstoreversion", "vtex_session"]),
+            ("salesforce-commerce-cloud", &["demandware ecommerce server", "/demandware.static/", "dw.ac"]),
+            ("shift4shop", &["x-powered-by: 3dcart", "3d_upsell.js"]),
+            ("nopcommerce", &["content=\"nopcommerce", "content='nopcommerce", "powered by nopcommerce"]),
+            ("stripe", &["js.stripe.com/v3", "checkout.stripe.com"]),
+            ("razorpay", &["checkout.razorpay.com/v1/checkout.js"]),
+            ("paypal", &["paypal.com/sdk/js", "paypalobjects.com"]),
+            ("paddle", &["cdn.paddle.com/paddle/"]),
+            ("lemonsqueezy", &["assets.lemonsqueezy.com/lemon.js"]),
+            ("chargebee", &["js.chargebee.com/v"]),
+            ("recurly", &["js.recurly.com", "data-recurly"]),
+            ("square", &["js.squareup.com"]),
+            ("braintree", &["js.braintreegateway.com"]),
+            ("klarna", &["x.klarnacdn.net", "klarna-placement"]),
+            ("afterpay", &["portal.afterpay.com", "static.afterpay.com", "present-afterpay.js"]),
+            ("affirm", &["affirm.com/js/"]),
+            ("mollie", &["js.mollie.com/v", "mollie-payments-for-woocommerce"]),
+            ("mercadopago", &["sdk.mercadopago.com"]),
+            ("adyen", &["adyen.com"]),
+            // Modern Frontend, Meta-Frameworks & Libraries
+            ("nextjs", &["__next_data__", "/_next/static/", "self.__next_f.push", "x-nextjs-cache", "x-powered-by: next.js"]),
+            ("nuxtjs", &["__nuxt__", "/_nuxt/", "x-powered-by: nuxt"]),
+            ("astro", &["astro-island", "data-astro-cid-", "content=\"astro", "content='astro"]),
+            ("sveltekit", &["__sveltekit_", "/_app/immutable/", "content=\"sveltekit", "content='sveltekit"]),
+            ("remix", &["__remixcontext", "__remixmanifest"]),
+            ("gatsby", &["___gatsby", "content=\"gatsby", "content='gatsby"]),
+            ("vite", &["/@vite/client", "__vite_plugin_react_preamble_installed__"]),
+            ("react", &["data-reactroot", "__react_devtools_global_hook__", "react-dom"]),
+            ("vue", &["data-v-", "__vue__"]),
+            ("angular", &["ng-version=", "_ngcontent-"]),
+            ("alpinejs", &["alpine.min.js", "alpine.js"]),
+            ("htmx", &["htmx.org", "hx-get=", "hx-post="]),
+            ("livewire", &["livewire.min.js", "livewire.js", "wire:model", "wire:click", "wire:submit"]),
+            ("inertiajs", &["x-inertia:", "&quot;component&quot;"]),
+            ("blazor", &["blazor.server.js", "blazor.webassembly.js", "blazor.host.min.js"]),
+            ("jquery", &["jquery.min.js", "jquery-"]),
+            ("gsap", &["gsap.min.js", "gsap.js", "cdnjs.cloudflare.com/ajax/libs/gsap"]),
+            ("threejs", &["three.min.js", "three.module.min.js", "three.js"]),
+            ("chartjs", &["chart.umd.min.js", "chart.min.js"]),
+            ("echarts", &["echarts.min.js", "echarts.js"]),
+            ("bootstrap", &["bootstrap.min.js", "bootstrap.min.css", "bootstrap.js", "bootstrap.css"]),
+            ("tailwindcss", &["--tw-border-spacing", "--tw-translate", "--tw-ring", "--tw-shadow", "tailwindcss", "@tailwindcss/browser"]),
+            // Backend Frameworks
+            ("rails", &["csrf-param", "authenticity_token"]),
+            ("laravel", &["laravel_session", "xsrf-token"]),
+            ("django", &["csrfmiddlewaretoken", "__admin_media_prefix__"]),
+            ("hono", &["x-powered-by: hono"]),
+            // CMS, Headless CMS, Docs & Site Builders
+            ("wordpress", &["/wp-content/", "/wp-includes/", "content=\"wordpress", "content='wordpress", "x-redirect-by: wordpress", "api.w.org/"]),
             ("drupal", &["drupal.settings", "/sites/default/files", "x-generator: drupal"]),
-            ("webflow", &["website-files.com", "data-wf-site"]),
-            ("wix", &["static.wixstatic.com", "x-wix-request-id"]),
-            ("squarespace", &["static1.squarespace.com", "squarespace-cdn.com"]),
-            ("bigcommerce", &["bigcommerce.com"]),
-            ("nextjs", &["__next_data__", "/_next/static/"]),
-            ("cloudflare", &["server: cloudflare", "cf-ray:"]),
+            ("joomla", &["content=\"joomla", "content='joomla", "/media/jui/", "/media/system/js/"]),
+            ("webflow", &["website-files.com", "data-wf-site", "content=\"webflow", "w-webflow-badge"]),
+            ("framer", &["framerusercontent.com", "data-framer-appear-id", "content=\"framer"]),
+            ("ghost", &["content=\"ghost", "ghost-sdk", "data-ghost-", "x-ghost-cache-status"]),
+            ("strapi", &["x-powered-by: strapi", "strapi_jwt"]),
+            ("sanity", &["cdn.sanity.io", "x-sanity-shard:"]),
+            ("contentful", &["x-contentful-request-id:", "server: contentful", "images.ctfassets.net"]),
+            ("directus", &["x-powered-by: directus"]),
+            ("payload-cms", &["payloadcms.com", "payload-theme"]),
+            ("prismic", &[".prismic.io/"]),
+            ("storyblok", &["app.storyblok.com", "a.storyblok.com"]),
+            ("datocms", &[".datocms-assets.com"]),
+            ("statamic", &["x-powered-by: statamic", "statamic.cp"]),
+            ("craft-cms", &["x-powered-by: craft cms", "craft_csrf_token", "craftsessionid"]),
+            ("umbraco", &["x-umbraco-version:", "content=\"umbraco", "/umbraco/api"]),
+            ("sitecore", &["edge.sitecorecloud.io", "sc_analytics_global_cookie"]),
+            ("aem", &["/etc.clientlibs/", "/etc/clientlibs/", "aem-grid"]),
+            ("docusaurus", &["content=\"docusaurus", "docusaurus_locale"]),
+            ("gitbook", &["content=\"gitbook"]),
+            ("mkdocs", &["content=\"mkdocs-"]),
+            ("vitepress", &["content=\"vitepress"]),
+            ("wix", &["static.wixstatic.com", "x-wix-request-id", "parastorage.com"]),
+            ("squarespace", &["static1.squarespace.com", "squarespace-cdn.com", "server: squarespace"]),
+            ("hubspot", &["js.hs-scripts.com", "hsforms.net", "x-hs-content-id", "x-hs-hub-id"]),
+            // Cloud, Edge, Hosting & Security / WAF
+            ("cloudflare", &["server: cloudflare", "cf-ray:", "cf-cache-status:", "challenges.cloudflare.com"]),
+            ("vercel", &["x-vercel-id:", "x-vercel-cache:", "server: vercel"]),
+            ("netlify", &["x-nf-request-id:", "server: netlify"]),
+            ("railway", &["server: railway", "x-railway-edge:", "x-railway-request-id:"]),
+            ("render", &["x-render-origin-server: render"]),
+            ("flyio", &["fly-request-id:", "server: fly/"]),
+            ("bunny", &["server: bunnycdn"]),
+            ("heroku", &["vegur"]),
+            ("azure", &["azure-regionname", "azure-sitename", "azure-slotname", "x-ms-gateway-requestid:", "arraffinity"]),
+            ("fastly", &["x-served-by: cache-", "fastly-io", "fastly-debug-digest"]),
+            ("akamai", &["x-akamai-transformed:", "x-edgeconnect-midmile-rtt:", "server: akamai"]),
+            ("aws-cloudfront", &["x-amz-cf-id:", "x-amz-cf-pop:", "cloudfront"]),
+            ("aws-s3", &["server: amazons3"]),
+            ("github-pages", &["server: github.com", "x-github-request-id:"]),
+            ("deno-deploy", &["server: deno"]),
+            ("imperva", &["x-cdn: incapsula", "x-cdn: imperva", "x-iinfo:", "/_incapsula_resource"]),
+            ("datadome", &["server: datadome", "x-datadome:", "ct.datadome.co/"]),
+            ("perimeterx", &["client.a.pxi.pub/", "_pxhd", "_px3"]),
+            ("sucuri", &["x-sucuri-id:", "x-sucuri-cache:", "server: sucuri"]),
+            ("wordfence", &["/wp-content/plugins/wordfence/"]),
+            ("nginx", &["server: nginx"]),
+            ("openresty", &["server: openresty"]),
+            ("caddy", &["server: caddy"]),
+            ("varnish", &["x-varnish:", "varnish"]),
+            ("litespeed", &["server: litespeed", "x-litespeed-cache"]),
+            ("apache", &["server: apache"]),
+            ("iis", &["server: microsoft-iis"]),
+            ("tomcat", &["apache tomcat"]),
+            ("jetty", &["server: jetty", "powered by jetty://"]),
+            // Analytics, Marketing, Consent, Auth, Search & Forms
             ("ga4", &["googletagmanager.com/gtag/js"]),
             ("legacy-ua", &["google-analytics.com/analytics.js"]),
+            ("gtm", &["googletagmanager.com/gtm.js?id=gtm-"]),
+            ("posthog", &["posthog.init", "us.i.posthog.com", "eu.i.posthog.com", "app.posthog.com"]),
+            ("amplitude", &["amplitude.com", "amplitude-plugins"]),
+            ("datadog", &["datadoghq-browser-agent.com"]),
+            ("new-relic", &["js-agent.newrelic.com", "nreum"]),
+            ("rollbar", &["cdn.rollbar.com", "rollbar.js/"]),
+            ("logrocket", &["cdn.lr-ingest.", "cdn.logrocket."]),
+            ("fullstory", &[".fullstory.com/"]),
+            ("heap", &["cdn.heapanalytics.com"]),
+            ("fathom", &["cdn.usefathom.com/"]),
+            ("umami", &["umami.js", "/umami/script.js"]),
+            ("clarity", &["clarity.ms/tag/"]),
+            ("hotjar", &["static.hotjar.com/c/hotjar-"]),
+            ("plausible", &["plausible.io/js/script", "plausible.io/js/plausible"]),
+            ("mixpanel", &["cdn.mxpnl.com", "mixpanel.init"]),
+            ("segment", &["cdn.segment.com/analytics.js"]),
+            ("launchdarkly", &["launchdarkly.com/", "launchdarkly-sdk."]),
+            ("statsig", &["x-statsig-region:", "statsigapi.net"]),
+            ("optimizely", &["optimizelyenduserid", "cdn.optimizely.com"]),
+            ("vwo", &["dev.visualwebsiteoptimizer.com/"]),
+            ("abtasty", &["try.abtasty.com"]),
+            ("algolia", &["algoliasearch", ".algolia.net"]),
+            ("meilisearch", &[".meilisearch.com"]),
+            ("typesense", &["typesense.min.js", "typesense-api"]),
+            ("typeform", &["embed.typeform.com/"]),
+            ("tally", &["tally.so/widgets/embed.js"]),
+            ("jotform", &[".jotform.com/"]),
+            ("calendly", &["assets.calendly.com/"]),
+            ("klaviyo", &["klaviyo.com"]),
+            ("convertkit", &[".convertkit.com"]),
+            ("activecampaign", &[".activehosted.com", ".app-us1.com", "activecampaign-subscription-forms"]),
+            ("customerio", &["assets.customer.io"]),
+            ("braze", &["js.appboycdn.com/web-sdk/"]),
+            ("onesignal", &["cdn.onesignal.com"]),
+            ("cookieyes", &["cookieyes.com/client_data/"]),
+            ("onetrust", &["cdn.cookielaw.org", "otsdkstub.js", "optanonconsent"]),
+            ("cookiebot", &["consent.cookiebot.com"]),
+            ("osano", &["cmp.osano.com/"]),
+            ("termly", &["app.termly.io/embed.min.js"]),
+            ("sentry", &[".sentry-cdn.com/", "sentry-trace:"]),
+            ("auth0", &["x-auth0-requestid:", "auth0.min.js"]),
+            ("firebase", &["firebase.min.js", "firebasejs/", "__firebase_defaults__"]),
+            ("clerk", &["npm/@clerk", "__clerk_db_jwt"]),
+            ("supabase", &["@supabase/supabase-js", "cdn.supabase.com", ".supabase.co/auth/v1", ".supabase.co/rest/v1"]),
+            ("turnstile", &["challenges.cloudflare.com/turnstile"]),
+            ("hcaptcha", &["hcaptcha.com/1/api.js"]),
+            ("recaptcha", &["google.com/recaptcha/api.js", "gstatic.com/recaptcha/"]),
+            // DevOps, CI/CD, Observability & Enterprise Self-Hosted
+            ("grafana", &["grafana_icon.svg", "grafana-app", "window.grafanabootdata"]),
+            ("kibana", &["<title>kibana"]),
+            ("uptime-kuma", &["uptime-kuma", "uptime kuma"]),
+            ("zabbix", &["zabbix sia", "images/general/zabbix.ico"]),
+            ("jenkins", &["x-jenkins:", "x-jenkins-session:", "jenkins-agent-"]),
+            ("gitlab", &["navbar-gitlab", "about.gitlab.com/"]),
+            ("harbor", &["<title>harbor</title>"]),
+            ("argocd", &["<title>argo cd</title>"]),
+            ("portainer", &["ng-app=\"portainer\"", "ng-app='portainer'"]),
+            ("sonarqube", &["content=\"sonarqube"]),
+            ("keycloak", &["log in to keycloak", "sign in to keycloak"]),
+            ("jira", &["ams-build-number", "com.atlassian.jira", "jira.webresources"]),
+            ("confluence", &["x-confluence-request-time:", "com-atlassian-confluence"]),
+            ("metabase", &["_metabasebootstrap", "_metabaselocalization"]),
+            ("superset", &["<title>superset</title>", "superset-logo-"]),
+            ("airflow", &["/static/pin_100.png"]),
+            ("discourse", &["content=\"discourse", "data-discourse-setup"]),
+            ("mediawiki", &["powered by mediawiki", "content=\"mediawiki"]),
+            ("phpmyadmin", &["pma_password", "phpmyadmin.css.php", "set-cookie: phpmyadmin="]),
+            ("adminer", &["www.adminer.org/"]),
+            ("rabbitmq", &["rabbitmq management"]),
+            ("consul", &["consul by hashicorp"]),
         ];
         for (name, needles) in TECH_RULES {
             if any_contains(&blob, needles) {
                 detected.push((*name).to_owned());
             }
         }
+        const IMPLIES: &[(&str, &str)] = &[
+            ("woocommerce", "wordpress"),
+            ("wordfence", "wordpress"),
+            ("nextjs", "react"),
+            ("gatsby", "react"),
+            ("remix", "react"),
+            ("nuxtjs", "vue"),
+            ("livewire", "laravel"),
+            ("shopify-inbox", "shopify"),
+        ];
+        let mut implied_additions: Vec<String> = Vec::new();
+        for (child, parent) in IMPLIES {
+            if detected.iter().any(|t| t == child)
+                && !detected.iter().any(|t| t == parent)
+                && !implied_additions.iter().any(|t| t == parent)
+            {
+                implied_additions.push((*parent).to_owned());
+            }
+        }
+        detected.extend(implied_additions);
 
         const CHAT_RULES: &[(&str, &str, &[&str])] = &[
             ("tawk.to", "live_chat", &["embed.tawk.to"]),
             ("zendesk", "live_chat", &["static.zdassets.com", "v2.zopim.com"]),
             ("freshchat", "live_chat", &["wchat.freshchat.com", "fw-cdn.com"]),
-            ("intercom", "live_chat", &["widget.intercom.io"]),
+            ("intercom", "live_chat", &["widget.intercom.io", "js.intercomcdn.com"]),
             ("crisp", "live_chat", &["client.crisp.chat"]),
             ("tidio", "live_chat", &["code.tidio.co"]),
             ("drift", "live_chat", &["js.driftt.com"]),
             ("ada", "live_chat", &["static.ada.support"]),
+            ("gorgias", "live_chat", &["config.gorgias.chat", "gorgias-chat-bundle"]),
+            ("livechat", "live_chat", &["cdn.livechatinc.com/tracking.js"]),
+            ("helpscout", "live_chat", &["beacon-v2.helpscout.net"]),
+            ("front-chat", "live_chat", &["chat-assets.frontapp.com"]),
+            ("kustomer", "live_chat", &["cdn.kustomerapp.com"]),
+            ("gladly", "live_chat", &["cdn.gladly.com"]),
+            ("olark", "live_chat", &[".olark.com/"]),
+            ("smartsupp", "live_chat", &[".smartsuppchat.com"]),
+            ("liveperson", "live_chat", &["lptag.liveperson.net"]),
             ("shopify-inbox", "live_chat", &["shopify-chat-app", "shopifycloud.com/shopify-chat"]),
             ("hubspot-chat", "live_chat", &["js.hs-scripts.com", "hubspot-messages-iframe"]),
-            ("floating-whatsapp", "whatsapp_widget", &["whatsapp-chat-button", "joinchat", "wa-widget"]),
+            ("floating-whatsapp", "whatsapp_widget", &["whatsapp-chat-button", "joinchat", "wa-widget", "elfsight"]),
             ("wa.me", "whatsapp_link", &["wa.me/", "api.whatsapp.com/send"]),
         ];
         for (prov, kind, needles) in CHAT_RULES {
@@ -1121,7 +1680,7 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
             is_https,
             ttfb_ms,
             title,
-            generator: String::new(),
+            generator,
             detected_techs: detected.join(","),
             emails: emails_str,
             contact_links: String::new(),
@@ -1137,6 +1696,12 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
             whatsapp_phone: Some(whatsapp_phone),
             ad_pixels: Some(ad_pixels.join(",")),
             social_links: Some(social_links.join(";")),
+            business_address: Some(location.address),
+            business_city: Some(location.city),
+            business_country: Some(location.country),
+            maps_url: Some(location.maps_url),
+            geo_lat_lng: Some(location.geo_lat_lng),
+            meta_description: Some(meta_description),
             expired_check,
         },
         resolved_ips: if resolved_ips.is_empty() {
@@ -1230,5 +1795,57 @@ mod tests {
             callback_url: None,
         };
         assert!(verify_coordinator_task(&task, &"0".repeat(128)).is_err());
+    }
+
+    #[test]
+    fn extract_meta_description_enforces_google_snippet_length() {
+        let too_short = r#"<meta name="description" content="Welcome to our shop">"#;
+        assert_eq!(extract_meta_description(too_short, &too_short.to_lowercase()), "");
+
+        let good = r#"<meta name="description" content="Sri Balaji Book Shop in Ramanathapuram offering school textbooks, Tamil novels, &amp; exam guides.">"#;
+        let parsed = extract_meta_description(good, &good.to_lowercase());
+        assert!(parsed.contains("Ramanathapuram") && parsed.contains('&'));
+        assert!(parsed.chars().count() <= 160);
+
+        let reversed = r#"<meta content="Trusted independent bookstore in Ramanathapuram since 1984 with home delivery across Tamil Nadu." name="description">"#;
+        assert!(extract_meta_description(reversed, &reversed.to_lowercase()).starts_with("Trusted independent bookstore"));
+
+        let long_ok = format!(r#"<meta name="description" content="{}">"#, "book shop ramanathapuram ".repeat(9));
+        let trimmed = extract_meta_description(&long_ok, &long_ok.to_lowercase());
+        assert!(!trimmed.is_empty() && trimmed.chars().count() <= 162);
+
+        let spam = format!(r#"<meta name="description" content="{}">"#, "keyword ".repeat(60));
+        assert_eq!(extract_meta_description(&spam, &spam.to_lowercase()), "");
+    }
+
+    #[test]
+    fn extract_business_location_parses_jsonld_and_maps_links() {
+        let html = r#"
+        <html><head>
+        <meta name="generator" content="WordPress 6.6">
+        <script type="application/ld+json">
+        {"@context":"https://schema.org","@graph":[
+          {"@type":"LocalBusiness","name":"Acme Coffee",
+           "address":{"@type":"PostalAddress","streetAddress":"123 Main St","addressLocality":"Austin","addressRegion":"TX","postalCode":"78701","addressCountry":"us"},
+           "geo":{"@type":"GeoCoordinates","latitude":30.2672,"longitude":-97.7431}}
+        ]}
+        </script>
+        </head><body><a href="https://www.google.com/maps/place/Acme/@30.2672,-97.7431,15z">Find us</a></body></html>"#;
+        let low = html.to_lowercase();
+        assert_eq!(extract_generator(html, &low), "WordPress 6.6");
+        let loc = extract_business_location(html, &low);
+        assert_eq!(loc.address, "123 Main St, Austin, TX, 78701, us");
+        assert_eq!(loc.city, "Austin");
+        assert_eq!(loc.country, "US");
+        assert_eq!(loc.geo_lat_lng, "30.2672,-97.7431");
+        assert!(loc.maps_url.contains("google.com/maps/place/Acme"));
+
+        let maps_only = r#"<a href="https://maps.google.com/maps/@37.7749,-122.4194,14z">Map</a>"#;
+        let loc2 = extract_business_location(maps_only, &maps_only.to_lowercase());
+        assert_eq!(loc2.geo_lat_lng, "37.7749,-122.4194");
+        assert!(loc2.address.is_empty());
+
+        let empty = extract_business_location("<html><body>Hello</body></html>", "<html><body>hello</body></html>");
+        assert_eq!(empty, BusinessLocation::default());
     }
 }

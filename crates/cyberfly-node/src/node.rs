@@ -1321,6 +1321,40 @@ async fn run_node_loop(
                 }
             });
         }
+
+        // Periodically rejoin bootstrap & discovered peers on both crawl gossip topics
+        // so HyParView overlays self-heal after relay/gateway reconnects.
+        {
+            let jobs_s = crawl_jobs_sender.clone();
+            let res_s = crawl_results_sender.clone();
+            let registry = peer_registry.clone();
+            let boot = bootstrap_peers.clone();
+            let self_ep = endpoint.id();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(30));
+                loop {
+                    interval.tick().await;
+                    let mut peer_set: std::collections::HashSet<EndpointId> =
+                        boot.iter().copied().collect();
+                    for entry in registry.read().get_peer_list_for_broadcast() {
+                        let id_str = entry.split('@').next().unwrap_or(&entry);
+                        if let Ok(pid) = id_str.parse::<EndpointId>() {
+                            peer_set.insert(pid);
+                        }
+                    }
+                    peer_set.remove(&self_ep);
+                    let peers: Vec<EndpointId> = peer_set.into_iter().collect();
+                    if !peers.is_empty() {
+                        if let Some(s) = jobs_s.lock().await.as_ref() {
+                            let _ = s.join_peers(peers.clone()).await;
+                        }
+                        if let Some(s) = res_s.lock().await.as_ref() {
+                            let _ = s.join_peers(peers).await;
+                        }
+                    }
+                }
+            });
+        }
     }
 
     // Initial bootstrap sync after 5s
