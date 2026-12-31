@@ -49,6 +49,7 @@ const MULTI_PART_TLDS: &[&str] = &[
 
 const IGNORED_EMAIL_DOMAINS: &[&str] = &[
     "example.com",
+    "test.com",
     "sentry.io",
     "wixpress.com",
     "w3.org",
@@ -57,6 +58,11 @@ const IGNORED_EMAIL_DOMAINS: &[&str] = &[
     "gstatic.com",
     "googleapis.com",
 ];
+
+const MAX_CRAWL_BODY_BYTES: usize = 200_000;
+const MAX_SPA_JS_FILES: usize = 3;
+const MAX_SPA_JS_BYTES: usize = 250_000;
+const MAX_SPA_JS_TOTAL_BYTES: usize = 500_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrawlHostTarget {
@@ -1162,6 +1168,743 @@ fn any_contains(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
 
+fn append_bytes_capped(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 {
+        return true;
+    }
+    let take = chunk.len().min(remaining);
+    buf.extend_from_slice(&chunk[..take]);
+    buf.len() >= max_bytes
+}
+
+async fn read_body_capped(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if append_bytes_capped(&mut buf, &chunk, max_bytes) {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn apply_implied_techs(detected: &mut Vec<String>) {
+    const IMPLIES: &[(&str, &str)] = &[
+        ("woocommerce", "wordpress"),
+        ("wordfence", "wordpress"),
+        ("nextjs", "react"),
+        ("gatsby", "react"),
+        ("remix", "react"),
+        ("nuxtjs", "vue"),
+        ("livewire", "laravel"),
+        ("shopify-inbox", "shopify"),
+    ];
+    let mut implied_additions: Vec<String> = Vec::new();
+    for (child, parent) in IMPLIES {
+        if detected.iter().any(|t| t == child)
+            && !detected.iter().any(|t| t == parent)
+            && !implied_additions.iter().any(|t| t == parent)
+        {
+            implied_additions.push((*parent).to_owned());
+        }
+    }
+    detected.extend(implied_additions);
+}
+
+const TECH_RULES: &[(&str, &[&str])] = &[
+    // E-Commerce & Payments
+    ("shopify", &["cdn.shopify.com", "sdks.shopifycdn.com", "shopify-checkout-api-token", "x-shopid", "x-shopify-stage", "shopify.theme", "myshopify.com"]),
+    ("woocommerce", &["woocommerce", "/wp-content/plugins/woocommerce"]),
+    ("magento", &["mage.cookies", "x-magento-", "magento"]),
+    ("prestashop", &["prestashop", "/modules/ps_"]),
+    ("opencart", &["catalog/view/theme", "route=common/home", "opencart", "ocsessid"]),
+    ("bigcommerce", &["bigcommerce.com", "bigcommerce"]),
+    ("ecwid", &["app.ecwid.com/script.js", "app.multiscreenstore.com/script.js"]),
+    ("shoplazza", &["shoplazza_source"]),
+    ("shopware", &["shopware", "sw-csrf-token", "/bundles/storefront/"]),
+    ("vtex", &["server: vtex io", "vtexfingerprint", "vtexstoreversion", "vtex_session"]),
+    ("salesforce-commerce-cloud", &["demandware ecommerce server", "/demandware.static/", "dw.ac"]),
+    ("shift4shop", &["x-powered-by: 3dcart", "3d_upsell.js"]),
+    ("nopcommerce", &["content=\"nopcommerce", "content='nopcommerce", "powered by nopcommerce"]),
+    ("stripe", &["js.stripe.com/v3", "checkout.stripe.com"]),
+    ("razorpay", &["checkout.razorpay.com/v1/checkout.js"]),
+    ("paypal", &["paypal.com/sdk/js", "paypalobjects.com"]),
+    ("paddle", &["cdn.paddle.com/paddle/"]),
+    ("lemonsqueezy", &["assets.lemonsqueezy.com/lemon.js"]),
+    ("chargebee", &["js.chargebee.com/v"]),
+    ("recurly", &["js.recurly.com", "data-recurly"]),
+    ("square", &["js.squareup.com"]),
+    ("braintree", &["js.braintreegateway.com"]),
+    ("klarna", &["x.klarnacdn.net", "klarna-placement"]),
+    ("afterpay", &["portal.afterpay.com", "static.afterpay.com", "present-afterpay.js"]),
+    ("affirm", &["affirm.com/js/"]),
+    ("mollie", &["js.mollie.com/v", "mollie-payments-for-woocommerce"]),
+    ("mercadopago", &["sdk.mercadopago.com"]),
+    ("adyen", &["adyen.com"]),
+    // Modern Frontend, Meta-Frameworks & Libraries
+    ("nextjs", &["__next_data__", "/_next/static/", "self.__next_f.push", "x-nextjs-cache", "x-powered-by: next.js"]),
+    ("nuxtjs", &["__nuxt__", "/_nuxt/", "x-powered-by: nuxt"]),
+    ("astro", &["astro-island", "data-astro-cid-", "content=\"astro", "content='astro"]),
+    ("sveltekit", &["__sveltekit_", "/_app/immutable/", "content=\"sveltekit", "content='sveltekit"]),
+    ("remix", &["__remixcontext", "__remixmanifest"]),
+    ("gatsby", &["___gatsby", "content=\"gatsby", "content='gatsby"]),
+    ("vite", &["/@vite/client", "__vite_plugin_react_preamble_installed__"]),
+    ("react", &["data-reactroot", "__react_devtools_global_hook__", "react-dom"]),
+    ("vue", &["data-v-", "__vue__"]),
+    ("angular", &["ng-version=", "_ngcontent-"]),
+    ("alpinejs", &["alpine.min.js", "alpine.js"]),
+    ("htmx", &["htmx.org", "hx-get=", "hx-post="]),
+    ("livewire", &["livewire.min.js", "livewire.js", "wire:model", "wire:click", "wire:submit"]),
+    ("inertiajs", &["x-inertia:", "&quot;component&quot;"]),
+    ("blazor", &["blazor.server.js", "blazor.webassembly.js", "blazor.host.min.js"]),
+    ("jquery", &["jquery.min.js", "jquery-"]),
+    ("gsap", &["gsap.min.js", "gsap.js", "cdnjs.cloudflare.com/ajax/libs/gsap"]),
+    ("threejs", &["three.min.js", "three.module.min.js", "three.js"]),
+    ("chartjs", &["chart.umd.min.js", "chart.min.js"]),
+    ("echarts", &["echarts.min.js", "echarts.js"]),
+    ("bootstrap", &["bootstrap.min.js", "bootstrap.min.css", "bootstrap.js", "bootstrap.css"]),
+    ("tailwindcss", &["--tw-border-spacing", "--tw-translate", "--tw-ring", "--tw-shadow", "tailwindcss", "@tailwindcss/browser"]),
+    // Backend Frameworks
+    ("rails", &["csrf-param", "authenticity_token"]),
+    ("laravel", &["laravel_session", "xsrf-token"]),
+    ("django", &["csrfmiddlewaretoken", "__admin_media_prefix__"]),
+    ("hono", &["x-powered-by: hono"]),
+    // CMS, Headless CMS, Docs & Site Builders
+    ("wordpress", &["/wp-content/", "/wp-includes/", "content=\"wordpress", "content='wordpress", "x-redirect-by: wordpress", "api.w.org/"]),
+    ("drupal", &["drupal.settings", "/sites/default/files", "x-generator: drupal"]),
+    ("joomla", &["content=\"joomla", "content='joomla", "/media/jui/", "/media/system/js/"]),
+    ("webflow", &["website-files.com", "data-wf-site", "content=\"webflow", "w-webflow-badge"]),
+    ("framer", &["framerusercontent.com", "data-framer-appear-id", "content=\"framer"]),
+    ("ghost", &["content=\"ghost", "ghost-sdk", "data-ghost-", "x-ghost-cache-status"]),
+    ("strapi", &["x-powered-by: strapi", "strapi_jwt"]),
+    ("sanity", &["cdn.sanity.io", "x-sanity-shard:"]),
+    ("contentful", &["x-contentful-request-id:", "server: contentful", "images.ctfassets.net"]),
+    ("directus", &["x-powered-by: directus"]),
+    ("payload-cms", &["payloadcms.com", "payload-theme"]),
+    ("prismic", &[".prismic.io/"]),
+    ("storyblok", &["app.storyblok.com", "a.storyblok.com"]),
+    ("datocms", &[".datocms-assets.com"]),
+    ("statamic", &["x-powered-by: statamic", "statamic.cp"]),
+    ("craft-cms", &["x-powered-by: craft cms", "craft_csrf_token", "craftsessionid"]),
+    ("umbraco", &["x-umbraco-version:", "content=\"umbraco", "/umbraco/api"]),
+    ("sitecore", &["edge.sitecorecloud.io", "sc_analytics_global_cookie"]),
+    ("aem", &["/etc.clientlibs/", "/etc/clientlibs/", "aem-grid"]),
+    ("docusaurus", &["content=\"docusaurus", "docusaurus_locale"]),
+    ("gitbook", &["content=\"gitbook"]),
+    ("mkdocs", &["content=\"mkdocs-"]),
+    ("vitepress", &["content=\"vitepress"]),
+    ("wix", &["static.wixstatic.com", "x-wix-request-id", "parastorage.com"]),
+    ("squarespace", &["static1.squarespace.com", "squarespace-cdn.com", "server: squarespace"]),
+    ("hubspot", &["js.hs-scripts.com", "hsforms.net", "x-hs-content-id", "x-hs-hub-id"]),
+    // Cloud, Edge, Hosting & Security / WAF
+    ("cloudflare", &["server: cloudflare", "cf-ray:", "cf-cache-status:", "challenges.cloudflare.com"]),
+    ("vercel", &["x-vercel-id:", "x-vercel-cache:", "server: vercel"]),
+    ("netlify", &["x-nf-request-id:", "server: netlify"]),
+    ("railway", &["server: railway", "x-railway-edge:", "x-railway-request-id:"]),
+    ("render", &["x-render-origin-server: render"]),
+    ("flyio", &["fly-request-id:", "server: fly/"]),
+    ("bunny", &["server: bunnycdn"]),
+    ("heroku", &["vegur"]),
+    ("azure", &["azure-regionname", "azure-sitename", "azure-slotname", "x-ms-gateway-requestid:", "arraffinity"]),
+    ("fastly", &["x-served-by: cache-", "fastly-io", "fastly-debug-digest"]),
+    ("akamai", &["x-akamai-transformed:", "x-edgeconnect-midmile-rtt:", "server: akamai"]),
+    ("aws-cloudfront", &["x-amz-cf-id:", "x-amz-cf-pop:", "cloudfront"]),
+    ("aws-s3", &["server: amazons3"]),
+    ("github-pages", &["server: github.com", "x-github-request-id:"]),
+    ("deno-deploy", &["server: deno"]),
+    ("imperva", &["x-cdn: incapsula", "x-cdn: imperva", "x-iinfo:", "/_incapsula_resource"]),
+    ("datadome", &["server: datadome", "x-datadome:", "ct.datadome.co/"]),
+    ("perimeterx", &["client.a.pxi.pub/", "_pxhd", "_px3"]),
+    ("sucuri", &["x-sucuri-id:", "x-sucuri-cache:", "server: sucuri"]),
+    ("wordfence", &["/wp-content/plugins/wordfence/"]),
+    ("nginx", &["server: nginx"]),
+    ("openresty", &["server: openresty"]),
+    ("caddy", &["server: caddy"]),
+    ("varnish", &["x-varnish:", "varnish"]),
+    ("litespeed", &["server: litespeed", "x-litespeed-cache"]),
+    ("apache", &["server: apache"]),
+    ("iis", &["server: microsoft-iis"]),
+    ("tomcat", &["apache tomcat"]),
+    ("jetty", &["server: jetty", "powered by jetty://"]),
+    // Analytics, Marketing, Consent, Auth, Search & Forms
+    ("ga4", &["googletagmanager.com/gtag/js"]),
+    ("legacy-ua", &["google-analytics.com/analytics.js"]),
+    ("gtm", &["googletagmanager.com/gtm.js?id=gtm-"]),
+    ("posthog", &["posthog.init", "us.i.posthog.com", "eu.i.posthog.com", "app.posthog.com"]),
+    ("amplitude", &["amplitude.com", "amplitude-plugins"]),
+    ("datadog", &["datadoghq-browser-agent.com"]),
+    ("new-relic", &["js-agent.newrelic.com", "nreum"]),
+    ("rollbar", &["cdn.rollbar.com", "rollbar.js/"]),
+    ("logrocket", &["cdn.lr-ingest.", "cdn.logrocket."]),
+    ("fullstory", &[".fullstory.com/"]),
+    ("heap", &["cdn.heapanalytics.com"]),
+    ("fathom", &["cdn.usefathom.com/"]),
+    ("umami", &["umami.js", "/umami/script.js"]),
+    ("clarity", &["clarity.ms/tag/"]),
+    ("hotjar", &["static.hotjar.com/c/hotjar-"]),
+    ("plausible", &["plausible.io/js/script", "plausible.io/js/plausible"]),
+    ("mixpanel", &["cdn.mxpnl.com", "mixpanel.init"]),
+    ("segment", &["cdn.segment.com/analytics.js"]),
+    ("launchdarkly", &["launchdarkly.com/", "launchdarkly-sdk."]),
+    ("statsig", &["x-statsig-region:", "statsigapi.net"]),
+    ("optimizely", &["optimizelyenduserid", "cdn.optimizely.com"]),
+    ("vwo", &["dev.visualwebsiteoptimizer.com/"]),
+    ("abtasty", &["try.abtasty.com"]),
+    ("algolia", &["algoliasearch", ".algolia.net"]),
+    ("meilisearch", &[".meilisearch.com"]),
+    ("typesense", &["typesense.min.js", "typesense-api"]),
+    ("typeform", &["embed.typeform.com/"]),
+    ("tally", &["tally.so/widgets/embed.js"]),
+    ("jotform", &[".jotform.com/"]),
+    ("calendly", &["assets.calendly.com/"]),
+    ("klaviyo", &["klaviyo.com"]),
+    ("convertkit", &[".convertkit.com"]),
+    ("activecampaign", &[".activehosted.com", ".app-us1.com", "activecampaign-subscription-forms"]),
+    ("customerio", &["assets.customer.io"]),
+    ("braze", &["js.appboycdn.com/web-sdk/"]),
+    ("onesignal", &["cdn.onesignal.com"]),
+    ("cookieyes", &["cookieyes.com/client_data/"]),
+    ("onetrust", &["cdn.cookielaw.org", "otsdkstub.js", "optanonconsent"]),
+    ("cookiebot", &["consent.cookiebot.com"]),
+    ("osano", &["cmp.osano.com/"]),
+    ("termly", &["app.termly.io/embed.min.js"]),
+    ("sentry", &[".sentry-cdn.com/", "sentry-trace:"]),
+    ("auth0", &["x-auth0-requestid:", "auth0.min.js"]),
+    ("firebase", &["firebase.min.js", "firebasejs/", "__firebase_defaults__"]),
+    ("clerk", &["npm/@clerk", "__clerk_db_jwt"]),
+    ("supabase", &["@supabase/supabase-js", "cdn.supabase.com", ".supabase.co/auth/v1", ".supabase.co/rest/v1"]),
+    ("turnstile", &["challenges.cloudflare.com/turnstile"]),
+    ("hcaptcha", &["hcaptcha.com/1/api.js"]),
+    ("recaptcha", &["google.com/recaptcha/api.js", "gstatic.com/recaptcha/"]),
+    // DevOps, CI/CD, Observability & Enterprise Self-Hosted
+    ("grafana", &["grafana_icon.svg", "grafana-app", "window.grafanabootdata"]),
+    ("kibana", &["<title>kibana"]),
+    ("uptime-kuma", &["uptime-kuma", "uptime kuma"]),
+    ("zabbix", &["zabbix sia", "images/general/zabbix.ico"]),
+    ("jenkins", &["x-jenkins:", "x-jenkins-session:", "jenkins-agent-"]),
+    ("gitlab", &["navbar-gitlab", "about.gitlab.com/"]),
+    ("harbor", &["<title>harbor</title>"]),
+    ("argocd", &["<title>argo cd</title>"]),
+    ("portainer", &["ng-app=\"portainer\"", "ng-app='portainer'"]),
+    ("sonarqube", &["content=\"sonarqube"]),
+    ("keycloak", &["log in to keycloak", "sign in to keycloak"]),
+    ("jira", &["ams-build-number", "com.atlassian.jira", "jira.webresources"]),
+    ("confluence", &["x-confluence-request-time:", "com-atlassian-confluence"]),
+    ("metabase", &["_metabasebootstrap", "_metabaselocalization"]),
+    ("superset", &["<title>superset</title>", "superset-logo-"]),
+    ("airflow", &["/static/pin_100.png"]),
+    ("discourse", &["content=\"discourse", "data-discourse-setup"]),
+    ("mediawiki", &["powered by mediawiki", "content=\"mediawiki"]),
+    ("phpmyadmin", &["pma_password", "phpmyadmin.css.php", "set-cookie: phpmyadmin="]),
+    ("adminer", &["www.adminer.org/"]),
+    ("rabbitmq", &["rabbitmq management"]),
+    ("consul", &["consul by hashicorp"]),
+];
+
+const CHAT_RULES: &[(&str, &str, &[&str])] = &[
+    ("tawk.to", "live_chat", &["embed.tawk.to"]),
+    ("zendesk", "live_chat", &["static.zdassets.com", "v2.zopim.com"]),
+    ("freshchat", "live_chat", &["wchat.freshchat.com", "fw-cdn.com"]),
+    ("intercom", "live_chat", &["widget.intercom.io", "js.intercomcdn.com"]),
+    ("crisp", "live_chat", &["client.crisp.chat"]),
+    ("tidio", "live_chat", &["code.tidio.co"]),
+    ("drift", "live_chat", &["js.driftt.com"]),
+    ("ada", "live_chat", &["static.ada.support"]),
+    ("gorgias", "live_chat", &["config.gorgias.chat", "gorgias-chat-bundle"]),
+    ("livechat", "live_chat", &["cdn.livechatinc.com/tracking.js"]),
+    ("helpscout", "live_chat", &["beacon-v2.helpscout.net"]),
+    ("front-chat", "live_chat", &["chat-assets.frontapp.com"]),
+    ("kustomer", "live_chat", &["cdn.kustomerapp.com"]),
+    ("gladly", "live_chat", &["cdn.gladly.com"]),
+    ("olark", "live_chat", &[".olark.com/"]),
+    ("smartsupp", "live_chat", &[".smartsuppchat.com"]),
+    ("liveperson", "live_chat", &["lptag.liveperson.net"]),
+    ("shopify-inbox", "live_chat", &["shopify-chat-app", "shopifycloud.com/shopify-chat"]),
+    ("hubspot-chat", "live_chat", &["js.hs-scripts.com", "hubspot-messages-iframe"]),
+    ("floating-whatsapp", "whatsapp_widget", &["whatsapp-chat-button", "joinchat", "wa-widget", "elfsight"]),
+    ("wa.me", "whatsapp_link", &["wa.me/", "api.whatsapp.com/send"]),
+];
+
+const AD_RULES: &[(&str, &[&str])] = &[
+    ("meta-pixel", &["connect.facebook.net", "fbevents.js"]),
+    ("google-ads", &["googleadservices.com/pagead/conversion"]),
+    ("tiktok-pixel", &["analytics.tiktok.com/i18n/pixel"]),
+    ("pinterest-tag", &["s.pinimg.com/ct/core.js"]),
+    ("linkedin-insight", &["snap.licdn.com/li.lms-analytics/insight.min.js"]),
+];
+
+const JS_OVERRIDE_RULES: &[(&str, &[&str])] = &[
+    ("shopify", &["cdn.shopify.com", "sdks.shopifycdn.com", "shopify-checkout-api-token", "shopify.theme", "myshopify.com"]),
+    ("woocommerce", &["/wp-content/plugins/woocommerce", "wc_add_to_cart_params", "woocommerce_params"]),
+    ("magento", &["mage.cookies", "requirejs-config.js"]),
+    ("prestashop", &["/modules/ps_", "var prestashop ="]),
+    ("opencart", &["catalog/view/theme", "route=common/home", "ocsessid"]),
+    ("bigcommerce", &["bigcommerce.com"]),
+    ("shopware", &["sw-csrf-token", "/bundles/storefront/"]),
+    ("wordpress", &["/wp-content/", "/wp-includes/", "api.w.org/"]),
+    ("cloudflare", &["challenges.cloudflare.com"]),
+    ("wix", &["static.wixstatic.com", "parastorage.com"]),
+    ("squarespace", &["static1.squarespace.com", "squarespace-cdn.com"]),
+    ("hubspot", &["js.hs-scripts.com", "hsforms.net"]),
+    ("sanity", &["cdn.sanity.io"]),
+    ("contentful", &["images.ctfassets.net"]),
+    ("umbraco", &["/umbraco/api"]),
+    ("sitecore", &["edge.sitecorecloud.io", "sc_analytics_global_cookie"]),
+    ("sentry", &[".sentry-cdn.com/", "ingest.sentry.io", "ingest.us.sentry.io", "ingest.de.sentry.io"]),
+    ("aws-s3", &[".amazonaws.com/"]),
+    ("ga4", &["googletagmanager.com/gtag/js"]),
+    ("legacy-ua", &["google-analytics.com/analytics.js"]),
+    ("angular", &["_ngcontent-", "ɵɵdefinecomponent", "@angular/core", "ng-version="]),
+    ("vite", &["/@vite/client", "__vite_plugin_react_preamble_installed__", "__vite__mapdeps", "vite:preloaderror"]),
+    ("supabase", &[".supabase.co", "@supabase/supabase-js", "cdn.supabase.com"]),
+    ("firebase", &["firebase.min.js", "firebasejs/", "__firebase_defaults__", "firebaseio.com", "firebaseapp.com"]),
+];
+
+fn is_header_or_title_only_tech(name: &str) -> bool {
+    matches!(
+        name,
+        "vercel" | "netlify" | "railway" | "render" | "flyio" | "bunny" | "heroku" | "azure"
+            | "fastly" | "akamai" | "aws-cloudfront" | "github-pages" | "deno-deploy" | "imperva"
+            | "sucuri" | "nginx" | "openresty" | "caddy" | "varnish" | "litespeed" | "apache"
+            | "iis" | "tomcat" | "jetty" | "hono" | "rails" | "django" | "laravel" | "strapi"
+            | "directus" | "statamic" | "craft-cms" | "grafana" | "prometheus" | "kibana"
+            | "uptime-kuma" | "zabbix" | "jenkins" | "gitlab" | "harbor" | "argocd" | "rancher"
+            | "portainer" | "sonarqube" | "keycloak" | "jira" | "confluence" | "redmine"
+            | "metabase" | "superset" | "airflow" | "mlflow" | "jupyterhub" | "discourse"
+            | "mediawiki" | "phpmyadmin" | "adminer" | "rabbitmq" | "consul" | "nopcommerce"
+            | "shift4shop" | "vtex" | "docusaurus" | "gitbook" | "mkdocs" | "vitepress" | "ghost"
+            | "joomla" | "drupal" | "payload-cms" | "webflow" | "framer" | "astro"
+    )
+}
+
+fn has_prefixed_id(src: &str, prefix: &str, min_len: usize, max_len: usize, require_digit: bool, digits_only: bool) -> bool {
+    let bytes = src.as_bytes();
+    let pbytes = prefix.as_bytes();
+    let plen = pbytes.len();
+    let mut i = 0;
+    while i + plen + min_len <= bytes.len() {
+        if let Some(rel) = src[i..].find(prefix) {
+            let pos = i + rel;
+            let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+            let start = pos + plen;
+            let mut end = start;
+            let mut saw_digit = false;
+            while end < bytes.len() {
+                let b = bytes[end];
+                let ok = if digits_only {
+                    b.is_ascii_digit()
+                } else {
+                    b.is_ascii_uppercase() || b.is_ascii_digit()
+                };
+                if !ok {
+                    break;
+                }
+                if b.is_ascii_digit() {
+                    saw_digit = true;
+                }
+                end += 1;
+            }
+            let len = end - start;
+            let next_ok = end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if prev_ok && next_ok && (min_len..=max_len).contains(&len) && (!require_digit || saw_digit) {
+                return true;
+            }
+            i = pos + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn has_legacy_ua_id(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = src[i..].find("UA-") {
+        let pos = i + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let mut cur = pos + 3;
+        let d1_start = cur;
+        while cur < bytes.len() && bytes[cur].is_ascii_digit() {
+            cur += 1;
+        }
+        let d1_len = cur - d1_start;
+        if prev_ok && (4..=10).contains(&d1_len) && cur < bytes.len() && bytes[cur] == b'-' {
+            cur += 1;
+            let d2_start = cur;
+            while cur < bytes.len() && bytes[cur].is_ascii_digit() {
+                cur += 1;
+            }
+            let d2_len = cur - d2_start;
+            let next_ok = cur == bytes.len() || !bytes[cur].is_ascii_alphanumeric();
+            if (1..=4).contains(&d2_len) && next_ok {
+                return true;
+            }
+        }
+        i = pos + 1;
+    }
+    false
+}
+
+fn visible_text_len_light(low: &str) -> usize {
+    let mut out = 0usize;
+    let bytes = low.as_bytes();
+    let mut i = 0;
+    let mut in_tag = false;
+    while i < bytes.len() {
+        let rest = &low[i..];
+        if !in_tag {
+            for skip in ["<head", "<script", "<style", "<noscript"] {
+                if rest.starts_with(skip) {
+                    let close = format!("</{}>", &skip[1..]);
+                    if let Some(end_rel) = rest.find(&close) {
+                        i += end_rel + close.len();
+                        break;
+                    }
+                }
+            }
+            if i >= bytes.len() {
+                break;
+            }
+        }
+        let b = bytes[i];
+        if b == b'<' {
+            in_tag = true;
+        } else if b == b'>' {
+            in_tag = false;
+        } else if !in_tag && !b.is_ascii_whitespace() {
+            out += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn has_any_script_or_modulepreload(low: &str) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = low[offset..].find("<script") {
+        let start = offset + rel;
+        let Some(gt) = low[start..].find('>') else { break };
+        if low[start..start + gt].contains("src=") {
+            return true;
+        }
+        offset = start + gt + 1;
+    }
+    low.contains("modulepreload") && low.contains("href=")
+}
+
+fn is_spa_html(low: &str) -> bool {
+    let sample = utf8_prefix(low, 100_000);
+    if !has_any_script_or_modulepreload(sample) {
+        return false;
+    }
+    const SPA_MARKERS: &[&str] = &[
+        "id=\"root\"", "id='root'", "id=\"app\"", "id='app'",
+        "id=\"__next\"", "id='__next'", "id=\"__nuxt\"", "id='__nuxt'",
+        "id=\"___gatsby\"", "id='___gatsby'", "id=\"svelte\"", "id='svelte'",
+        "id=\"q-app\"", "id='q-app'", "<app-root",
+        "self.__next_f.push", "__next_data__", "__nuxt__",
+        "__sveltekit_", "__remixcontext", "/_next/static/", "/_nuxt/", "/_app/immutable/",
+    ];
+    if any_contains(sample, SPA_MARKERS) {
+        return true;
+    }
+    if let Some(ns) = sample.find("<noscript") {
+        if let Some(end) = sample[ns..].find("</noscript>") {
+            let inner = &sample[ns..ns + end];
+            if any_contains(inner, &["enable javascript", "javascript is required", "javascript required", "without javascript"]) {
+                return true;
+            }
+        }
+    }
+    if !sample.contains("type=\"module\"") && !sample.contains("type='module'") {
+        return false;
+    }
+    visible_text_len_light(sample) < 400
+}
+
+fn is_skipped_js_asset(path_lower: &str) -> bool {
+    if [".map", ".css", ".json", ".png", ".jpg", ".jpeg", ".svg", ".webp", ".woff", ".woff2", ".ico"]
+        .iter()
+        .any(|ext| path_lower.ends_with(ext))
+    {
+        return true;
+    }
+    const SKIP_TOKENS: &[&str] = &[
+        "polyfill", "modernizr", "analytics.js", "gtag", "gtm.js", "fbevents", "jquery",
+        "bootstrap", "popper", "recaptcha", "hcaptcha", "turnstile", "cookiebot", "onetrust",
+    ];
+    SKIP_TOKENS.iter().any(|tok| path_lower.contains(tok))
+}
+
+fn is_priority_app_bundle(path_lower: &str) -> bool {
+    const PRIORITY_TOKENS: &[&str] = &[
+        "/_next/static/chunks/app/", "/_next/static/chunks/pages/", "/static/js/main",
+        "/assets/index", "/assets/app", "/assets/main", "/main", "/index",
+        "/app.", "/app-", "/bundle", "/entry", "/client",
+    ];
+    PRIORITY_TOKENS.iter().any(|tok| path_lower.contains(tok))
+}
+
+fn extract_spa_script_urls(html: &str, low: &str, base_url: &str, root_domain: &str) -> Vec<String> {
+    let Ok(base) = url::Url::parse(base_url) else {
+        return Vec::new();
+    };
+    let Some(base_host) = base.host_str().map(|h| h.to_lowercase()) else {
+        return Vec::new();
+    };
+    let base_bare = base_host.strip_prefix("www.").unwrap_or(&base_host);
+    let root_low = root_domain.trim().to_lowercase();
+    let sample_html = utf8_prefix(html, MAX_CRAWL_BODY_BYTES);
+    let sample_low = utf8_prefix(low, MAX_CRAWL_BODY_BYTES);
+
+    let mut raw_candidates = Vec::new();
+    let mut offset = 0;
+    while let Some(rel) = sample_low[offset..].find("<script") {
+        let start = offset + rel;
+        let Some(gt) = sample_low[start..].find('>') else { break };
+        let tag_end = start + gt + 1;
+        let tag_low = &sample_low[start..tag_end];
+        let tag_orig = if sample_html.is_char_boundary(start) && sample_html.is_char_boundary(tag_end) {
+            &sample_html[start..tag_end]
+        } else {
+            tag_low
+        };
+        if let Some(src) = get_html_attr(tag_orig, tag_low, "src") {
+            raw_candidates.push(src);
+        }
+        offset = tag_end;
+    }
+    offset = 0;
+    while let Some(rel) = sample_low[offset..].find("<link") {
+        let start = offset + rel;
+        let Some(gt) = sample_low[start..].find('>') else { break };
+        let tag_end = start + gt + 1;
+        let tag_low = &sample_low[start..tag_end];
+        let tag_orig = if sample_html.is_char_boundary(start) && sample_html.is_char_boundary(tag_end) {
+            &sample_html[start..tag_end]
+        } else {
+            tag_low
+        };
+        if let Some(rel_attr) = get_html_attr(tag_orig, tag_low, "rel") {
+            if rel_attr.to_lowercase().contains("modulepreload") {
+                if let Some(href) = get_html_attr(tag_orig, tag_low, "href") {
+                    raw_candidates.push(href);
+                }
+            }
+        }
+        offset = tag_end;
+    }
+
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in raw_candidates {
+        let raw = raw.trim();
+        if raw.is_empty() || raw.starts_with("data:") || raw.starts_with("javascript:") {
+            continue;
+        }
+        let Ok(resolved) = base.join(raw) else { continue };
+        if !matches!(resolved.scheme(), "http" | "https") {
+            continue;
+        }
+        let Some(host) = resolved.host_str().map(|h| h.to_lowercase()) else { continue };
+        let host_bare = host.strip_prefix("www.").unwrap_or(&host);
+        let same_site = host_bare == base_bare
+            || (!root_low.is_empty()
+                && (host_bare == root_low || host_bare.ends_with(&format!(".{root_low}"))));
+        if !same_site {
+            continue;
+        }
+        let path_low = resolved.path().to_lowercase();
+        if is_skipped_js_asset(&path_low) {
+            continue;
+        }
+        let url_str = resolved.to_string();
+        if !seen.insert(url_str.clone()) {
+            continue;
+        }
+        if is_priority_app_bundle(&path_low) {
+            primary.push(url_str);
+        } else {
+            secondary.push(url_str);
+        }
+    }
+    primary.extend(secondary);
+    primary.truncate(MAX_SPA_JS_FILES);
+    primary
+}
+
+fn is_js_content_type(content_type: &str, url: &str) -> bool {
+    let ct = content_type.trim().to_lowercase();
+    if ct.contains("html") || ct.contains("image/") || ct.contains("font/") || ct.contains("css") {
+        return false;
+    }
+    if ct.contains("javascript") || ct.contains("ecmascript") {
+        return true;
+    }
+    if ct.is_empty() || ct.contains("text/plain") || ct.contains("octet-stream") {
+        let path = url::Url::parse(url)
+            .ok()
+            .map(|u| u.path().to_lowercase())
+            .unwrap_or_else(|| url.to_lowercase());
+        return path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs");
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_js_bundle_content(
+    js_body: &str,
+    detected: &mut Vec<String>,
+    chat_kinds: &mut BTreeSet<String>,
+    chat_providers: &mut BTreeSet<String>,
+    has_chat_widget: &mut String,
+    ad_pixels: &mut Vec<String>,
+    whatsapp_phone: &mut String,
+    social_links: &mut Vec<String>,
+    emails_set: &mut BTreeSet<String>,
+    email_source: &mut String,
+) {
+    let sample = utf8_prefix(js_body, MAX_SPA_JS_BYTES);
+    let low = sample.to_lowercase();
+    let mut push_tech = |name: &str| {
+        if !detected.iter().any(|t| t == name) {
+            detected.push(name.to_owned());
+        }
+    };
+    for (name, needles) in TECH_RULES {
+        if is_header_or_title_only_tech(name) || JS_OVERRIDE_RULES.iter().any(|(ov, _)| ov == name) {
+            continue;
+        }
+        if any_contains(&low, needles) {
+            push_tech(name);
+        }
+    }
+    for (name, needles) in JS_OVERRIDE_RULES {
+        if any_contains(&low, needles) {
+            push_tech(name);
+        }
+    }
+    if has_prefixed_id(sample, "G-", 8, 12, true, false) {
+        push_tech("ga4");
+    }
+    if has_legacy_ua_id(sample) {
+        push_tech("legacy-ua");
+    }
+    apply_implied_techs(detected);
+
+    for (prov, kind, needles) in CHAT_RULES {
+        let matched = if *prov == "floating-whatsapp" {
+            low.contains("whatsapp-chat-button") || (low.contains("elfsight") && low.contains("whatsapp"))
+        } else {
+            any_contains(&low, needles)
+        };
+        if matched {
+            chat_kinds.insert((*kind).to_owned());
+            chat_providers.insert((*prov).to_owned());
+            if *kind != "whatsapp_link" {
+                *has_chat_widget = "yes".to_owned();
+            }
+        }
+    }
+    for (px, needles) in AD_RULES {
+        let hit = if *px == "google-ads" {
+            has_prefixed_id(sample, "AW-", 8, 12, true, true)
+                || low.contains("googleadservices.com/pagead/conversion")
+        } else {
+            any_contains(&low, needles)
+        };
+        if hit && !ad_pixels.iter().any(|p| p == px) {
+            ad_pixels.push((*px).to_owned());
+        }
+    }
+    if whatsapp_phone.is_empty() {
+        *whatsapp_phone = extract_whatsapp_phone(&low);
+    }
+    if social_links.len() < 4 {
+        for url in extract_social_links(&low) {
+            if !social_links.iter().any(|s| s == &url) {
+                social_links.push(url);
+                if social_links.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    if emails_set.is_empty() {
+        let found = extract_emails_light(&low);
+        if !found.is_empty() {
+            *emails_set = found;
+            *email_source = "js_bundle".to_owned();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_and_scan_spa_js(
+    client: &reqwest::Client,
+    html: &str,
+    html_low: &str,
+    final_url: &str,
+    root_domain: &str,
+    detected: &mut Vec<String>,
+    chat_kinds: &mut BTreeSet<String>,
+    chat_providers: &mut BTreeSet<String>,
+    has_chat_widget: &mut String,
+    ad_pixels: &mut Vec<String>,
+    whatsapp_phone: &mut String,
+    social_links: &mut Vec<String>,
+    emails_set: &mut BTreeSet<String>,
+    email_source: &mut String,
+) {
+    if !is_spa_html(html_low) {
+        return;
+    }
+    let script_urls = extract_spa_script_urls(html, html_low, final_url, root_domain);
+    if script_urls.is_empty() {
+        return;
+    }
+    let mut total_bytes = 0usize;
+    for js_url in script_urls {
+        let remaining = MAX_SPA_JS_TOTAL_BYTES.saturating_sub(total_bytes);
+        if remaining < 1024 || !is_safe_callback_url(&js_url).await {
+            continue;
+        }
+        let Ok(jr) = client.get(&js_url).timeout(Duration::from_secs(5)).send().await else {
+            continue;
+        };
+        if !jr.status().is_success() {
+            continue;
+        }
+        let jct = jr
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !is_js_content_type(jct, jr.url().as_str()) {
+            continue;
+        }
+        let js_body = read_body_capped(jr, MAX_SPA_JS_BYTES.min(remaining)).await;
+        if js_body.is_empty() {
+            continue;
+        }
+        total_bytes += js_body.len();
+        scan_js_bundle_content(
+            &js_body,
+            detected,
+            chat_kinds,
+            chat_providers,
+            has_chat_widget,
+            ad_pixels,
+            whatsapp_phone,
+            social_links,
+            emails_set,
+            email_source,
+        );
+    }
+}
+
 async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> NodeCrawlResult {
     let host = target.hostname.trim().to_lowercase();
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -1285,6 +2028,7 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
     let mut social_links: Vec<String> = Vec::new();
     let mut location = BusinessLocation::default();
     let mut meta_description = String::new();
+    let mut email_source = String::new();
 
     let mut resp_opt = None;
     for scheme in ["https", "http"] {
@@ -1322,7 +2066,7 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
             .collect::<Vec<_>>()
             .join("\n")
             .to_lowercase();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_body_capped(resp, MAX_CRAWL_BODY_BYTES).await;
         let head = utf8_prefix(&body, 140_000);
         let head_low = head.to_lowercase();
         title = extract_title(head, &head_low);
@@ -1331,244 +2075,13 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
         meta_description = extract_meta_description(head, &head_low);
 
         let blob = format!("{headers_low}\n{}", utf8_prefix(&head_low, 110_000));
-        const TECH_RULES: &[(&str, &[&str])] = &[
-            // E-Commerce & Payments
-            ("shopify", &["cdn.shopify.com", "sdks.shopifycdn.com", "shopify-checkout-api-token", "x-shopid", "x-shopify-stage", "shopify.theme", "myshopify.com"]),
-            ("woocommerce", &["woocommerce", "/wp-content/plugins/woocommerce"]),
-            ("magento", &["mage.cookies", "x-magento-", "magento"]),
-            ("prestashop", &["prestashop", "/modules/ps_"]),
-            ("opencart", &["catalog/view/theme", "route=common/home", "opencart", "ocsessid"]),
-            ("bigcommerce", &["bigcommerce.com", "bigcommerce"]),
-            ("ecwid", &["app.ecwid.com/script.js", "app.multiscreenstore.com/script.js"]),
-            ("shoplazza", &["shoplazza_source"]),
-            ("shopware", &["shopware", "sw-csrf-token", "/bundles/storefront/"]),
-            ("vtex", &["server: vtex io", "vtexfingerprint", "vtexstoreversion", "vtex_session"]),
-            ("salesforce-commerce-cloud", &["demandware ecommerce server", "/demandware.static/", "dw.ac"]),
-            ("shift4shop", &["x-powered-by: 3dcart", "3d_upsell.js"]),
-            ("nopcommerce", &["content=\"nopcommerce", "content='nopcommerce", "powered by nopcommerce"]),
-            ("stripe", &["js.stripe.com/v3", "checkout.stripe.com"]),
-            ("razorpay", &["checkout.razorpay.com/v1/checkout.js"]),
-            ("paypal", &["paypal.com/sdk/js", "paypalobjects.com"]),
-            ("paddle", &["cdn.paddle.com/paddle/"]),
-            ("lemonsqueezy", &["assets.lemonsqueezy.com/lemon.js"]),
-            ("chargebee", &["js.chargebee.com/v"]),
-            ("recurly", &["js.recurly.com", "data-recurly"]),
-            ("square", &["js.squareup.com"]),
-            ("braintree", &["js.braintreegateway.com"]),
-            ("klarna", &["x.klarnacdn.net", "klarna-placement"]),
-            ("afterpay", &["portal.afterpay.com", "static.afterpay.com", "present-afterpay.js"]),
-            ("affirm", &["affirm.com/js/"]),
-            ("mollie", &["js.mollie.com/v", "mollie-payments-for-woocommerce"]),
-            ("mercadopago", &["sdk.mercadopago.com"]),
-            ("adyen", &["adyen.com"]),
-            // Modern Frontend, Meta-Frameworks & Libraries
-            ("nextjs", &["__next_data__", "/_next/static/", "self.__next_f.push", "x-nextjs-cache", "x-powered-by: next.js"]),
-            ("nuxtjs", &["__nuxt__", "/_nuxt/", "x-powered-by: nuxt"]),
-            ("astro", &["astro-island", "data-astro-cid-", "content=\"astro", "content='astro"]),
-            ("sveltekit", &["__sveltekit_", "/_app/immutable/", "content=\"sveltekit", "content='sveltekit"]),
-            ("remix", &["__remixcontext", "__remixmanifest"]),
-            ("gatsby", &["___gatsby", "content=\"gatsby", "content='gatsby"]),
-            ("vite", &["/@vite/client", "__vite_plugin_react_preamble_installed__"]),
-            ("react", &["data-reactroot", "__react_devtools_global_hook__", "react-dom"]),
-            ("vue", &["data-v-", "__vue__"]),
-            ("angular", &["ng-version=", "_ngcontent-"]),
-            ("alpinejs", &["alpine.min.js", "alpine.js"]),
-            ("htmx", &["htmx.org", "hx-get=", "hx-post="]),
-            ("livewire", &["livewire.min.js", "livewire.js", "wire:model", "wire:click", "wire:submit"]),
-            ("inertiajs", &["x-inertia:", "&quot;component&quot;"]),
-            ("blazor", &["blazor.server.js", "blazor.webassembly.js", "blazor.host.min.js"]),
-            ("jquery", &["jquery.min.js", "jquery-"]),
-            ("gsap", &["gsap.min.js", "gsap.js", "cdnjs.cloudflare.com/ajax/libs/gsap"]),
-            ("threejs", &["three.min.js", "three.module.min.js", "three.js"]),
-            ("chartjs", &["chart.umd.min.js", "chart.min.js"]),
-            ("echarts", &["echarts.min.js", "echarts.js"]),
-            ("bootstrap", &["bootstrap.min.js", "bootstrap.min.css", "bootstrap.js", "bootstrap.css"]),
-            ("tailwindcss", &["--tw-border-spacing", "--tw-translate", "--tw-ring", "--tw-shadow", "tailwindcss", "@tailwindcss/browser"]),
-            // Backend Frameworks
-            ("rails", &["csrf-param", "authenticity_token"]),
-            ("laravel", &["laravel_session", "xsrf-token"]),
-            ("django", &["csrfmiddlewaretoken", "__admin_media_prefix__"]),
-            ("hono", &["x-powered-by: hono"]),
-            // CMS, Headless CMS, Docs & Site Builders
-            ("wordpress", &["/wp-content/", "/wp-includes/", "content=\"wordpress", "content='wordpress", "x-redirect-by: wordpress", "api.w.org/"]),
-            ("drupal", &["drupal.settings", "/sites/default/files", "x-generator: drupal"]),
-            ("joomla", &["content=\"joomla", "content='joomla", "/media/jui/", "/media/system/js/"]),
-            ("webflow", &["website-files.com", "data-wf-site", "content=\"webflow", "w-webflow-badge"]),
-            ("framer", &["framerusercontent.com", "data-framer-appear-id", "content=\"framer"]),
-            ("ghost", &["content=\"ghost", "ghost-sdk", "data-ghost-", "x-ghost-cache-status"]),
-            ("strapi", &["x-powered-by: strapi", "strapi_jwt"]),
-            ("sanity", &["cdn.sanity.io", "x-sanity-shard:"]),
-            ("contentful", &["x-contentful-request-id:", "server: contentful", "images.ctfassets.net"]),
-            ("directus", &["x-powered-by: directus"]),
-            ("payload-cms", &["payloadcms.com", "payload-theme"]),
-            ("prismic", &[".prismic.io/"]),
-            ("storyblok", &["app.storyblok.com", "a.storyblok.com"]),
-            ("datocms", &[".datocms-assets.com"]),
-            ("statamic", &["x-powered-by: statamic", "statamic.cp"]),
-            ("craft-cms", &["x-powered-by: craft cms", "craft_csrf_token", "craftsessionid"]),
-            ("umbraco", &["x-umbraco-version:", "content=\"umbraco", "/umbraco/api"]),
-            ("sitecore", &["edge.sitecorecloud.io", "sc_analytics_global_cookie"]),
-            ("aem", &["/etc.clientlibs/", "/etc/clientlibs/", "aem-grid"]),
-            ("docusaurus", &["content=\"docusaurus", "docusaurus_locale"]),
-            ("gitbook", &["content=\"gitbook"]),
-            ("mkdocs", &["content=\"mkdocs-"]),
-            ("vitepress", &["content=\"vitepress"]),
-            ("wix", &["static.wixstatic.com", "x-wix-request-id", "parastorage.com"]),
-            ("squarespace", &["static1.squarespace.com", "squarespace-cdn.com", "server: squarespace"]),
-            ("hubspot", &["js.hs-scripts.com", "hsforms.net", "x-hs-content-id", "x-hs-hub-id"]),
-            // Cloud, Edge, Hosting & Security / WAF
-            ("cloudflare", &["server: cloudflare", "cf-ray:", "cf-cache-status:", "challenges.cloudflare.com"]),
-            ("vercel", &["x-vercel-id:", "x-vercel-cache:", "server: vercel"]),
-            ("netlify", &["x-nf-request-id:", "server: netlify"]),
-            ("railway", &["server: railway", "x-railway-edge:", "x-railway-request-id:"]),
-            ("render", &["x-render-origin-server: render"]),
-            ("flyio", &["fly-request-id:", "server: fly/"]),
-            ("bunny", &["server: bunnycdn"]),
-            ("heroku", &["vegur"]),
-            ("azure", &["azure-regionname", "azure-sitename", "azure-slotname", "x-ms-gateway-requestid:", "arraffinity"]),
-            ("fastly", &["x-served-by: cache-", "fastly-io", "fastly-debug-digest"]),
-            ("akamai", &["x-akamai-transformed:", "x-edgeconnect-midmile-rtt:", "server: akamai"]),
-            ("aws-cloudfront", &["x-amz-cf-id:", "x-amz-cf-pop:", "cloudfront"]),
-            ("aws-s3", &["server: amazons3"]),
-            ("github-pages", &["server: github.com", "x-github-request-id:"]),
-            ("deno-deploy", &["server: deno"]),
-            ("imperva", &["x-cdn: incapsula", "x-cdn: imperva", "x-iinfo:", "/_incapsula_resource"]),
-            ("datadome", &["server: datadome", "x-datadome:", "ct.datadome.co/"]),
-            ("perimeterx", &["client.a.pxi.pub/", "_pxhd", "_px3"]),
-            ("sucuri", &["x-sucuri-id:", "x-sucuri-cache:", "server: sucuri"]),
-            ("wordfence", &["/wp-content/plugins/wordfence/"]),
-            ("nginx", &["server: nginx"]),
-            ("openresty", &["server: openresty"]),
-            ("caddy", &["server: caddy"]),
-            ("varnish", &["x-varnish:", "varnish"]),
-            ("litespeed", &["server: litespeed", "x-litespeed-cache"]),
-            ("apache", &["server: apache"]),
-            ("iis", &["server: microsoft-iis"]),
-            ("tomcat", &["apache tomcat"]),
-            ("jetty", &["server: jetty", "powered by jetty://"]),
-            // Analytics, Marketing, Consent, Auth, Search & Forms
-            ("ga4", &["googletagmanager.com/gtag/js"]),
-            ("legacy-ua", &["google-analytics.com/analytics.js"]),
-            ("gtm", &["googletagmanager.com/gtm.js?id=gtm-"]),
-            ("posthog", &["posthog.init", "us.i.posthog.com", "eu.i.posthog.com", "app.posthog.com"]),
-            ("amplitude", &["amplitude.com", "amplitude-plugins"]),
-            ("datadog", &["datadoghq-browser-agent.com"]),
-            ("new-relic", &["js-agent.newrelic.com", "nreum"]),
-            ("rollbar", &["cdn.rollbar.com", "rollbar.js/"]),
-            ("logrocket", &["cdn.lr-ingest.", "cdn.logrocket."]),
-            ("fullstory", &[".fullstory.com/"]),
-            ("heap", &["cdn.heapanalytics.com"]),
-            ("fathom", &["cdn.usefathom.com/"]),
-            ("umami", &["umami.js", "/umami/script.js"]),
-            ("clarity", &["clarity.ms/tag/"]),
-            ("hotjar", &["static.hotjar.com/c/hotjar-"]),
-            ("plausible", &["plausible.io/js/script", "plausible.io/js/plausible"]),
-            ("mixpanel", &["cdn.mxpnl.com", "mixpanel.init"]),
-            ("segment", &["cdn.segment.com/analytics.js"]),
-            ("launchdarkly", &["launchdarkly.com/", "launchdarkly-sdk."]),
-            ("statsig", &["x-statsig-region:", "statsigapi.net"]),
-            ("optimizely", &["optimizelyenduserid", "cdn.optimizely.com"]),
-            ("vwo", &["dev.visualwebsiteoptimizer.com/"]),
-            ("abtasty", &["try.abtasty.com"]),
-            ("algolia", &["algoliasearch", ".algolia.net"]),
-            ("meilisearch", &[".meilisearch.com"]),
-            ("typesense", &["typesense.min.js", "typesense-api"]),
-            ("typeform", &["embed.typeform.com/"]),
-            ("tally", &["tally.so/widgets/embed.js"]),
-            ("jotform", &[".jotform.com/"]),
-            ("calendly", &["assets.calendly.com/"]),
-            ("klaviyo", &["klaviyo.com"]),
-            ("convertkit", &[".convertkit.com"]),
-            ("activecampaign", &[".activehosted.com", ".app-us1.com", "activecampaign-subscription-forms"]),
-            ("customerio", &["assets.customer.io"]),
-            ("braze", &["js.appboycdn.com/web-sdk/"]),
-            ("onesignal", &["cdn.onesignal.com"]),
-            ("cookieyes", &["cookieyes.com/client_data/"]),
-            ("onetrust", &["cdn.cookielaw.org", "otsdkstub.js", "optanonconsent"]),
-            ("cookiebot", &["consent.cookiebot.com"]),
-            ("osano", &["cmp.osano.com/"]),
-            ("termly", &["app.termly.io/embed.min.js"]),
-            ("sentry", &[".sentry-cdn.com/", "sentry-trace:"]),
-            ("auth0", &["x-auth0-requestid:", "auth0.min.js"]),
-            ("firebase", &["firebase.min.js", "firebasejs/", "__firebase_defaults__"]),
-            ("clerk", &["npm/@clerk", "__clerk_db_jwt"]),
-            ("supabase", &["@supabase/supabase-js", "cdn.supabase.com", ".supabase.co/auth/v1", ".supabase.co/rest/v1"]),
-            ("turnstile", &["challenges.cloudflare.com/turnstile"]),
-            ("hcaptcha", &["hcaptcha.com/1/api.js"]),
-            ("recaptcha", &["google.com/recaptcha/api.js", "gstatic.com/recaptcha/"]),
-            // DevOps, CI/CD, Observability & Enterprise Self-Hosted
-            ("grafana", &["grafana_icon.svg", "grafana-app", "window.grafanabootdata"]),
-            ("kibana", &["<title>kibana"]),
-            ("uptime-kuma", &["uptime-kuma", "uptime kuma"]),
-            ("zabbix", &["zabbix sia", "images/general/zabbix.ico"]),
-            ("jenkins", &["x-jenkins:", "x-jenkins-session:", "jenkins-agent-"]),
-            ("gitlab", &["navbar-gitlab", "about.gitlab.com/"]),
-            ("harbor", &["<title>harbor</title>"]),
-            ("argocd", &["<title>argo cd</title>"]),
-            ("portainer", &["ng-app=\"portainer\"", "ng-app='portainer'"]),
-            ("sonarqube", &["content=\"sonarqube"]),
-            ("keycloak", &["log in to keycloak", "sign in to keycloak"]),
-            ("jira", &["ams-build-number", "com.atlassian.jira", "jira.webresources"]),
-            ("confluence", &["x-confluence-request-time:", "com-atlassian-confluence"]),
-            ("metabase", &["_metabasebootstrap", "_metabaselocalization"]),
-            ("superset", &["<title>superset</title>", "superset-logo-"]),
-            ("airflow", &["/static/pin_100.png"]),
-            ("discourse", &["content=\"discourse", "data-discourse-setup"]),
-            ("mediawiki", &["powered by mediawiki", "content=\"mediawiki"]),
-            ("phpmyadmin", &["pma_password", "phpmyadmin.css.php", "set-cookie: phpmyadmin="]),
-            ("adminer", &["www.adminer.org/"]),
-            ("rabbitmq", &["rabbitmq management"]),
-            ("consul", &["consul by hashicorp"]),
-        ];
         for (name, needles) in TECH_RULES {
             if any_contains(&blob, needles) {
                 detected.push((*name).to_owned());
             }
         }
-        const IMPLIES: &[(&str, &str)] = &[
-            ("woocommerce", "wordpress"),
-            ("wordfence", "wordpress"),
-            ("nextjs", "react"),
-            ("gatsby", "react"),
-            ("remix", "react"),
-            ("nuxtjs", "vue"),
-            ("livewire", "laravel"),
-            ("shopify-inbox", "shopify"),
-        ];
-        let mut implied_additions: Vec<String> = Vec::new();
-        for (child, parent) in IMPLIES {
-            if detected.iter().any(|t| t == child)
-                && !detected.iter().any(|t| t == parent)
-                && !implied_additions.iter().any(|t| t == parent)
-            {
-                implied_additions.push((*parent).to_owned());
-            }
-        }
-        detected.extend(implied_additions);
+        apply_implied_techs(&mut detected);
 
-        const CHAT_RULES: &[(&str, &str, &[&str])] = &[
-            ("tawk.to", "live_chat", &["embed.tawk.to"]),
-            ("zendesk", "live_chat", &["static.zdassets.com", "v2.zopim.com"]),
-            ("freshchat", "live_chat", &["wchat.freshchat.com", "fw-cdn.com"]),
-            ("intercom", "live_chat", &["widget.intercom.io", "js.intercomcdn.com"]),
-            ("crisp", "live_chat", &["client.crisp.chat"]),
-            ("tidio", "live_chat", &["code.tidio.co"]),
-            ("drift", "live_chat", &["js.driftt.com"]),
-            ("ada", "live_chat", &["static.ada.support"]),
-            ("gorgias", "live_chat", &["config.gorgias.chat", "gorgias-chat-bundle"]),
-            ("livechat", "live_chat", &["cdn.livechatinc.com/tracking.js"]),
-            ("helpscout", "live_chat", &["beacon-v2.helpscout.net"]),
-            ("front-chat", "live_chat", &["chat-assets.frontapp.com"]),
-            ("kustomer", "live_chat", &["cdn.kustomerapp.com"]),
-            ("gladly", "live_chat", &["cdn.gladly.com"]),
-            ("olark", "live_chat", &[".olark.com/"]),
-            ("smartsupp", "live_chat", &[".smartsuppchat.com"]),
-            ("liveperson", "live_chat", &["lptag.liveperson.net"]),
-            ("shopify-inbox", "live_chat", &["shopify-chat-app", "shopifycloud.com/shopify-chat"]),
-            ("hubspot-chat", "live_chat", &["js.hs-scripts.com", "hubspot-messages-iframe"]),
-            ("floating-whatsapp", "whatsapp_widget", &["whatsapp-chat-button", "joinchat", "wa-widget", "elfsight"]),
-            ("wa.me", "whatsapp_link", &["wa.me/", "api.whatsapp.com/send"]),
-        ];
         for (prov, kind, needles) in CHAT_RULES {
             if any_contains(&blob, needles) {
                 chat_kinds.insert((*kind).to_owned());
@@ -1579,13 +2092,6 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
             }
         }
 
-        const AD_RULES: &[(&str, &[&str])] = &[
-            ("meta-pixel", &["connect.facebook.net", "fbevents.js"]),
-            ("google-ads", &["googleadservices.com/pagead/conversion"]),
-            ("tiktok-pixel", &["analytics.tiktok.com/i18n/pixel"]),
-            ("pinterest-tag", &["s.pinimg.com/ct/core.js"]),
-            ("linkedin-insight", &["snap.licdn.com/li.lms-analytics/insight.min.js"]),
-        ];
         for (px, needles) in AD_RULES {
             if any_contains(&blob, needles) {
                 ad_pixels.push((*px).to_owned());
@@ -1595,6 +2101,9 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
         whatsapp_phone = extract_whatsapp_phone(&head_low);
         social_links = extract_social_links(&head_low);
         emails_set = extract_emails_light(&head_low);
+        if !emails_set.is_empty() {
+            email_source = "homepage".to_owned();
+        }
 
         let waf_blob = format!(
             "{headers_low}\n{}\n{}",
@@ -1628,6 +2137,30 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
                 "parkingcrew",
             ],
         );
+
+        if status_code >= 200 && status_code < 400 && !is_waf && !is_parked {
+            let root_dom = parse_root_and_tld(&host)
+                .map(|(r, _)| r)
+                .unwrap_or_else(|| host.clone());
+            let body_low = body.to_lowercase();
+            fetch_and_scan_spa_js(
+                client,
+                &body,
+                &body_low,
+                &final_url,
+                &root_dom,
+                &mut detected,
+                &mut chat_kinds,
+                &mut chat_providers,
+                &mut has_chat_widget,
+                &mut ad_pixels,
+                &mut whatsapp_phone,
+                &mut social_links,
+                &mut emails_set,
+                &mut email_source,
+            )
+            .await;
+        }
 
         if is_waf {
             state = "live_waf_protected".into();
@@ -1663,12 +2196,6 @@ async fn crawl_single(client: &reqwest::Client, target: CrawlHostTarget) -> Node
     }
 
     let emails_str = emails_set.into_iter().collect::<Vec<_>>().join(",");
-    let email_source = if emails_str.is_empty() {
-        ""
-    } else {
-        "homepage"
-    }
-    .to_owned();
 
     NodeCrawlResult {
         audit: LiveAuditRow {
@@ -1847,5 +2374,72 @@ mod tests {
 
         let empty = extract_business_location("<html><body>Hello</body></html>", "<html><body>hello</body></html>");
         assert_eq!(empty, BusinessLocation::default());
+    }
+
+    #[test]
+    fn spa_js_detection_zero_regex_matches_signals_without_copy_false_positives() {
+        let vite_react = r#"<!doctype html><html><head><script type="module" src="/assets/index-abc123.js"></script></head><body><div id="root"></div></body></html>"#;
+        assert!(is_spa_html(&vite_react.to_lowercase()));
+        let rich_ssr = format!(
+            r#"<html><body><main>{}</main><script src="/theme.js"></script></body></html>"#,
+            "High quality coffee beans roasted fresh daily in Austin Texas. ".repeat(15)
+        );
+        assert!(!is_spa_html(&rich_ssr.to_lowercase()));
+
+        let html = r#"<html><head>
+          <script src="https://cdn.shopify.com/s/files/theme.js"></script>
+          <script src="/assets/jquery-3.7.1.min.js"></script>
+          <script src="/assets/index-xyz.js"></script>
+          <link href="https://static.acme.org/assets/app-main.js" rel="modulepreload">
+          <script src="/assets/vendor-abc.js"></script>
+          <script src="/assets/index-xyz.js.map"></script>
+        </head><body><div id="root"></div></body></html>"#;
+        let urls = extract_spa_script_urls(html, &html.to_lowercase(), "https://www.acme.org/", "acme.org");
+        assert_eq!(
+            urls,
+            vec![
+                "https://www.acme.org/assets/index-xyz.js",
+                "https://static.acme.org/assets/app-main.js",
+                "https://www.acme.org/assets/vendor-abc.js",
+            ]
+        );
+        assert!(!is_js_content_type("text/html; charset=utf-8", "https://a.com/assets/index.js"));
+        assert!(is_js_content_type("application/javascript", "https://a.com/app.js"));
+
+        let js = r#"
+          const copy = "Magento WooCommerce Shopify PrestaShop g-container G-ANALYTICS server: nginx aw-wrapper";
+          import "react-dom/client"; const v = "vite:preloadError";
+          const db = "https://xyz.supabase.co/rest/v1";
+          const pay = "https://js.stripe.com/v3";
+          const chat = "https://widget.intercom.io/widget/abc";
+          const ga = "G-AB12CD34EF";
+          const ua = "UA-123456-7";
+          const mail = "hello@acmespa.org";
+          const junk = "dev@test.com";
+        "#;
+        let mut detected = Vec::new();
+        let mut chat_kinds = BTreeSet::new();
+        let mut chat_providers = BTreeSet::new();
+        let mut has_chat = "no".to_owned();
+        let mut pixels = Vec::new();
+        let mut wa_phone = String::new();
+        let mut social = Vec::new();
+        let mut emails = BTreeSet::new();
+        let mut email_source = String::new();
+        scan_js_bundle_content(
+            js, &mut detected, &mut chat_kinds, &mut chat_providers,
+            &mut has_chat, &mut pixels, &mut wa_phone, &mut social,
+            &mut emails, &mut email_source,
+        );
+        for expected in ["react", "vite", "supabase", "stripe", "ga4", "legacy-ua"] {
+            assert!(detected.contains(&expected.to_owned()), "missing {expected} in {detected:?}");
+        }
+        for forbidden in ["magento", "woocommerce", "shopify", "prestashop", "nginx"] {
+            assert!(!detected.contains(&forbidden.to_owned()), "false positive {forbidden} in {detected:?}");
+        }
+        assert!(chat_providers.contains("intercom"));
+        assert_eq!(has_chat, "yes");
+        assert!(emails.contains("hello@acmespa.org") && !emails.contains("dev@test.com"));
+        assert_eq!(email_source, "js_bundle");
     }
 }
